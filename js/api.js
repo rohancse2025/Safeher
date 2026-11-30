@@ -3092,21 +3092,47 @@ SafeHer.api = (function() {
     // ─── Share Location Endpoints ────────────────────────────
 
     shareLocation: function(data, callback) {
-      if (useBackend()) {
-        apiFetch('/api/shares', {
+      if (!useBackend()) {
+        if (callback) callback(null, { ok: true, id: 'local_' + Date.now(), tokens: [] });
+        return;
+      }
+      apiFetch('/api/shares', {
+        method: 'POST',
+        _silent: true,
+        body: JSON.stringify(data)
+      })
+      .then(function(res) {
+        if (callback) callback(null, res.data || res);
+      })
+      .catch(function(err) {
+        // Fallback to /api/location/share (always live & sends automated WhatsApp in background)
+        var legacyPayload = {
+          lat: data.lat || 12.9716,
+          lng: data.lng || 77.5946,
+          duration_minutes: data.duration_minutes || 60,
+          duration_str: data.until_stopped ? 'until stopped' : ((data.duration_minutes || 60) + ' minutes'),
+          contacts: data.contacts || [],
+          phones: data.phones || [],
+          user_name: data.user_name || 'SafeHer User'
+        };
+        apiFetch('/api/location/share', {
           method: 'POST',
           _silent: true,
-          body: JSON.stringify(data)
+          body: JSON.stringify(legacyPayload)
         })
-        .then(function(res) {
-          if (callback) callback(null, res.data || res);
+        .then(function(legRes) {
+          var d = (legRes && legRes.data) || legRes || {};
+          var normalized = {
+            id: d.share_id || d.id,
+            isLegacyShare: true,
+            tokens: d.share_token ? [{ token: d.share_token, track_url: d.track_url }] : []
+          };
+          if (callback) callback(null, normalized);
         })
-        .catch(function(err) {
-          if (callback) callback(err.message || 'Location share error', null);
+        .catch(function(err2) {
+          if (callback) callback(err2.message || err.message || 'Location share error', null);
         });
-      } else {
-        if (callback) callback(null, { ok: true, id: 'local_' + Date.now(), tokens: [] });
-      }
+      });
     },
 
     updateSharePosition: function(shareId, lat, lng, callback) {
@@ -3119,8 +3145,18 @@ SafeHer.api = (function() {
       .then(function(res) {
         if (callback) callback(null, res.data || res);
       })
-      .catch(function(err) {
-        if (callback) callback(err.message, null);
+      .catch(function() {
+        apiFetch('/api/alerts/' + shareId + '/location', {
+          method: 'POST',
+          _silent: true,
+          body: JSON.stringify({ lat: lat, lng: lng })
+        })
+        .then(function(res2) {
+          if (callback) callback(null, res2.data || res2);
+        })
+        .catch(function(err) {
+          if (callback) callback(err.message, null);
+        });
       });
     },
 
@@ -3136,19 +3172,22 @@ SafeHer.api = (function() {
         body: JSON.stringify(data || {}),
         _silent: true
       })
-
       .then(function(res) {
-
         if (callback) callback(null, res.data || res);
-
       })
-
-      .catch(function(err) {
-
-        if (callback) callback(err.message || 'Stop location share error', null);
-
+      .catch(function() {
+        apiFetch('/api/location/stop-share', {
+          method: 'POST',
+          body: JSON.stringify(data || {}),
+          _silent: true
+        })
+        .then(function(res2) {
+          if (callback) callback(null, res2.data || res2);
+        })
+        .catch(function(err2) {
+          if (callback) callback(err2.message || 'Stop location share error', null);
+        });
       });
-
     },
 
 

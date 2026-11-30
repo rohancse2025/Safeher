@@ -669,10 +669,8 @@ SafeHer.shareLocation = (function() {
       startBtn.innerHTML = '<span class="material-symbols-rounded">share_location</span>Start Sharing (Auto WhatsApp)';
     }
 
-    // 2. Immediately open WhatsApp for direct 1-tap send (same user-gesture reliability as stop!)
-    //    AND dispatch automated server notifications in parallel below.
-    SafeHer.toast('Starting live location... Opening WhatsApp to send tracking link');
-    shareViaWhatsApp();
+    // 2. Auto-dispatch in background via server (just like SOS - no switching apps!)
+    SafeHer.toast('Starting live location... Alerting contacts automatically via WhatsApp');
 
     // 3. Background GPS refinement
     if (navigator.geolocation) {
