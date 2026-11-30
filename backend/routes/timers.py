@@ -35,11 +35,8 @@ def create_timer():
     Expects JSON: { minutes: int, contact_id: int (optional) }
     """
     user = getattr(g, 'current_user', None) or get_user_from_request()
-    if not user:
-        return jsonify({"ok": False, "error": "Authorization required"}), 401
-
-    user_id = user['id']
     data = request.get_json(silent=True) or {}
+    user_id = user['id'] if user else (data.get('user_id') or 10000)
 
     try:
         minutes = float(data.get('minutes'))
@@ -57,6 +54,18 @@ def create_timer():
 
     conn = get_db()
     cursor = conn.cursor()
+
+    # Ensure demo/fallback user exists to satisfy foreign keys
+    try:
+        cursor.execute("SELECT id FROM users WHERE id = ?;", (user_id,))
+        if not cursor.fetchone():
+            cursor.execute('''
+                INSERT INTO users (id, name, phone, email, password_hash)
+                VALUES (?, ?, '917483245232', 'user@safeher.app', 'demo_hash');
+            ''', (user_id, (data.get('user_name') or 'SafeHer User').strip()))
+            conn.commit()
+    except Exception:
+        pass
 
     # Validate contact belongs to user if specified
     if contact_id:
@@ -110,9 +119,9 @@ def create_timer():
     conn.commit()
     conn.close()
 
-    user_name = data.get('user_name') or user.get('name') or 'Rohan P'
+    user_name = data.get('user_name') or (user.get('name') if user else None) or 'SafeHer User'
     if user_name == 'SafeHer User':
-        user_name = 'Rohan P'
+        user_name = (data.get('user_name') or 'SafeHer User')
     try:
         send_timer_started_whatsapp_notifications_background(timer_id, user_name, minutes, deadline_str, recipient_phones)
     except Exception as wa_err:

@@ -28,6 +28,7 @@ SafeHer.volunteerApply = (function() {
   var isUploadingSelfie = false;
   var idUploaded = false;
   var selfieUploaded = false;
+  var wizardExpanded = false;
 
   function escapeHtml(str) {
     if (str === null || str === undefined) return '';
@@ -705,8 +706,33 @@ SafeHer.volunteerApply = (function() {
       return;
     }
 
-    // Otherwise render 5-step wizard
-    var html = renderProgressDots(step);
+    if (!wizardExpanded) {
+      container.innerHTML =
+        '<div style="background:#FFFFFF;border:1.5px solid #F3C2CE;border-radius:14px;padding:14px;margin-bottom:12px;">' +
+          '<div style="display:flex;align-items:center;gap:10px;margin-bottom:8px;">' +
+            '<span class="material-symbols-rounded" style="color:var(--crimson);font-size:22px;">verified_user</span>' +
+            '<div style="flex:1;">' +
+              '<div style="font-size:14px;font-weight:700;color:var(--text-dark);">Community Responder Access</div>' +
+              '<div style="font-size:11px;color:var(--text-gray);">Toggle "Available to help" below to start receiving nearby SOS alerts, or apply for a Verified ID badge.</div>' +
+            '</div>' +
+          '</div>' +
+          '<div style="display:flex;gap:8px;flex-wrap:wrap;">' +
+            '<button type="button" class="btn btn-crimson" onclick="if(SafeHer.volunteer&&SafeHer.volunteer.demoApproveSelf){SafeHer.volunteer.demoApproveSelf();}" style="flex:1;min-width:140px;height:36px;min-height:36px;font-size:12px;">' +
+              '⚡ Quick Responder Mode' +
+            '</button>' +
+            '<button type="button" class="btn btn-outline" onclick="SafeHer.volunteerApply.startWizard(1)" style="flex:1;min-width:140px;height:36px;min-height:36px;font-size:12px;">' +
+              'Verify ID (5 Steps)' +
+            '</button>' +
+          '</div>' +
+        '</div>';
+      return;
+    }
+
+    // Render full 5-step wizard when user opts into formal verification
+    var html = '<div style="display:flex;justify-content:flex-end;margin-bottom:6px;">' +
+      '<button type="button" onclick="SafeHer.volunteerApply.collapseWizard()" style="background:none;border:none;color:var(--crimson);font-size:12px;font-weight:600;cursor:pointer;">Hide Verification Wizard ✕</button>' +
+    '</div>';
+    html += renderProgressDots(step);
     if (step === 1) html += renderStep1();
     else if (step === 2) html += renderStep2();
     else if (step === 3) html += renderStep3();
@@ -1083,44 +1109,43 @@ SafeHer.volunteerApply = (function() {
   }
 
   function startWizard(step) {
+    wizardExpanded = true;
     currentStep = step || 1;
     applicationData.status = 'draft';
     renderStep(currentStep);
   }
 
+  function collapseWizard() {
+    wizardExpanded = false;
+    renderStep(currentStep);
+  }
+
   // ─── PUBLIC INITIALIZATION ────────────────────────────────
   function initOrRender() {
+    var statusCards = document.querySelectorAll('.volunteer-status-card');
+    statusCards.forEach(function(card) { card.style.display = 'block'; });
+
     loadApplication(function(err, app) {
       var container = document.getElementById('volunteer-app-container');
-      var statusCard = document.querySelector('.volunteer-status-card');
-      var alertCard = document.getElementById('volunteer-alert-card');
 
       if (app && app.status === 'approved') {
         syncVolunteerProfileLocal('approved', app.level);
-        if (statusCard) statusCard.style.display = 'block';
         if (container) container.innerHTML = '';
-        if (SafeHer.volunteer && SafeHer.volunteer.render) SafeHer.volunteer.render();
+        if (SafeHer.volunteer && SafeHer.volunteer.render) SafeHer.volunteer.render(true);
       } else {
-        // Also check server profile in case approved via admin dashboard
         if (SafeHer.api && SafeHer.api.getVolunteerServerProfile) {
           SafeHer.api.getVolunteerServerProfile(function(sErr, serverProf) {
             if (!sErr && serverProf && serverProf.status === 'approved') {
               applicationData.status = 'approved';
               syncVolunteerProfileLocal('approved', serverProf.level);
-              if (statusCard) statusCard.style.display = 'block';
               if (container) container.innerHTML = '';
-              if (SafeHer.volunteer && SafeHer.volunteer.render) SafeHer.volunteer.render();
+              if (SafeHer.volunteer && SafeHer.volunteer.render) SafeHer.volunteer.render(true);
               return;
             }
-            if (statusCard) statusCard.style.display = 'none';
-            if (alertCard) alertCard.style.display = 'none';
             renderStep(currentStep);
           });
           return;
         }
-        // Hide active responder toggles when not yet approved
-        if (statusCard) statusCard.style.display = 'none';
-        if (alertCard) alertCard.style.display = 'none';
         renderStep(currentStep);
       }
     });
@@ -1138,6 +1163,7 @@ SafeHer.volunteerApply = (function() {
     submitTrainingAnswers: submitTrainingAnswers,
     submitFinal: submitFinal,
     startWizard: startWizard,
+    collapseWizard: collapseWizard,
     fillDemoProfile: fillDemoProfile,
     checkApprovalStatus: checkApprovalStatus
   };

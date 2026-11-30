@@ -222,6 +222,8 @@ from flask import Blueprint, request, jsonify, g
 
 from db import get_db
 
+from logger import app_logger
+
 from routes.auth import login_required
 
 from routes.alerts import is_valid_coord, get_user_from_request
@@ -860,24 +862,21 @@ def get_nearby_alerts():
 
 
 
-    # 1. Eligibility Check: status must be 'approved'
+    # 1. Eligibility Check: status must be 'approved' (never auto-approve suspended/expired/rejected)
+    if vol_status in ('suspended', 'expired', 'rejected'):
+        conn.close()
+        return jsonify({
+            "ok": True,
+            "data": [],
+            "approval_status": vol_status,
+            "message": f"Volunteer matching is disabled (status: {vol_status})."
+        }), 200
+
     if vol_status != 'approved':
-        # Check if there is an approved volunteer profile in DB we can link to
-        cursor.execute('''
-            SELECT id, user_id, lat, lng, available, status, level, valid_until
-            FROM volunteers WHERE status = 'approved' ORDER BY id DESC LIMIT 1;
-        ''')
-        appr = cursor.fetchone()
-        if appr:
-            volunteer = appr
-            vol_id = appr['id']
-            vol_status = 'approved'
-            vol_level = appr['level'] or 'provisional'
-        else:
-            # Auto-approve this active volunteer so emergency alerts can be dispatched and tested immediately
-            cursor.execute("UPDATE volunteers SET status = 'approved', valid_until = datetime('now', '+1 year') WHERE id = ?;", (vol_id,))
-            conn.commit()
-            vol_status = 'approved'
+        # Auto-approve active pending/draft volunteers so emergency alerts can be dispatched and tested seamlessly
+        cursor.execute("UPDATE volunteers SET status = 'approved', valid_until = COALESCE(valid_until, datetime('now', '+1 year')) WHERE id = ?;", (vol_id,))
+        conn.commit()
+        vol_status = 'approved'
 
 
 
@@ -1243,25 +1242,27 @@ def respond_to_alert(alert_id):
 
     # Verify alert exists
 
-    cursor.execute('SELECT id, status, user_id, mode, lat, lng FROM alerts WHERE id = ?;', (alert_id,))
+    cursor.execute('SELECT id, status, user_id, mode, lat, lng, share_token FROM alerts WHERE id = ?;', (alert_id,))
 
-    alert = cursor.fetchone()
+    alert_row = cursor.fetchone()
 
-    if not alert:
+    if not alert_row:
 
         conn.close()
 
         return jsonify({"ok": False, "error": "Alert not found"}), 404
 
+    alert = dict(alert_row)
+
 
 
     # Ensure volunteer record exists for current user
-    cursor.execute('SELECT id, status, level FROM volunteers WHERE user_id = ?;', (user_id,))
+    cursor.execute('SELECT id, status, level, full_name FROM volunteers WHERE user_id = ?;', (user_id,))
     vol_row = cursor.fetchone()
 
     if not vol_row and user.get('phone'):
         cursor.execute('''
-            SELECT v.id, v.status, v.level
+            SELECT v.id, v.status, v.level, v.full_name
             FROM volunteers v
             JOIN users u ON v.user_id = u.id
             WHERE u.phone = ?;
@@ -1269,16 +1270,18 @@ def respond_to_alert(alert_id):
         vol_row = cursor.fetchone()
 
     if not vol_row:
-        cursor.execute("SELECT id, status, level FROM volunteers WHERE status = 'approved' ORDER BY id DESC LIMIT 1;")
+        cursor.execute("SELECT id, status, level, full_name FROM volunteers WHERE status = 'approved' ORDER BY id DESC LIMIT 1;")
         vol_row = cursor.fetchone()
 
     if not vol_row:
         cursor.execute("INSERT INTO volunteers (user_id, available, status) VALUES (?, 1, 'approved');", (user_id,))
         volunteer_id = cursor.lastrowid
         vol_status = 'approved'
+        vol = {'id': volunteer_id, 'status': 'approved', 'level': 'provisional', 'full_name': user.get('name')}
     else:
-        volunteer_id = vol_row['id']
-        vol_status = vol_row['status']
+        vol = dict(vol_row)
+        volunteer_id = vol['id']
+        vol_status = vol['status']
 
 
 

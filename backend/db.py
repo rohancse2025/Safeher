@@ -746,6 +746,27 @@ def init_db():
     cursor.execute('CREATE INDEX IF NOT EXISTS idx_ride_contacts_ride ON ride_contacts(ride_id);')
     cursor.execute('CREATE INDEX IF NOT EXISTS idx_ride_contacts_token ON ride_contacts(token);')
 
+    # 21. Crowdsourced Harassment & Safety Hazard Reports table
+    cursor.execute('''
+        CREATE TABLE IF NOT EXISTS safety_reports (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            user_id INTEGER,
+            lat REAL NOT NULL,
+            lng REAL NOT NULL,
+            area_name TEXT,
+            category TEXT NOT NULL,
+            severity INTEGER DEFAULT 3,
+            description TEXT,
+            is_anonymous INTEGER DEFAULT 1,
+            time_of_day TEXT DEFAULT 'night',
+            confirmations INTEGER DEFAULT 1,
+            status TEXT DEFAULT 'active',
+            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+        );
+    ''')
+    cursor.execute('CREATE INDEX IF NOT EXISTS idx_safety_reports_loc ON safety_reports(lat, lng);')
+    cursor.execute('CREATE INDEX IF NOT EXISTS idx_safety_reports_cat ON safety_reports(category);')
+
 
     conn.commit()
     conn.close()

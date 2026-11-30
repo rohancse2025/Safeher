@@ -285,6 +285,40 @@ SafeHer.timer = (function() {
     }
   }
 
+  function shareWhatsApp() {
+    if (!currentTimer) {
+      SafeHer.toast('Start a Safe Timer first');
+      return;
+    }
+    var user = (SafeHer.api && SafeHer.api.getUser) ? SafeHer.api.getUser() : {};
+    var userName = (user && (user.name || user.full_name)) ? (user.name || user.full_name) : 'SafeHer User';
+    var expiryDate = new Date(currentTimer.targetTime);
+    var expiryStr = expiryDate.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+    var loc = SafeHer.getLastLocation ? SafeHer.getLastLocation() : null;
+    var locLine = loc ? ('\n📍 Current Location: https://www.google.com/maps?q=' + loc.lat + ',' + loc.lng) : '';
+    var msg = '⏱️ *SafeHer Safe Timer Active*\n\n*' + userName + '* set a *' + currentTimer.minutes + '-min* safety check-in timer (deadline: ' + expiryStr + ').\nIf I do not confirm I am safe by ' + expiryStr + ', please check on me immediately!' + locLine;
+
+    var allContacts = (SafeHer.api && SafeHer.api.getContacts ? SafeHer.api.getContacts() : []) || [];
+    var targetPhone = '';
+    if (currentTimer.contactId && currentTimer.contactId !== 'all') {
+      for (var i = 0; i < allContacts.length; i++) {
+        if (String(allContacts[i].id) === String(currentTimer.contactId) && allContacts[i].phone) {
+          targetPhone = allContacts[i].phone;
+          break;
+        }
+      }
+    }
+    if (!targetPhone && allContacts.length > 0 && allContacts[0].phone) {
+      targetPhone = allContacts[0].phone;
+    }
+
+    if (SafeHer.openWhatsApp) {
+      SafeHer.openWhatsApp(targetPhone, msg);
+    } else {
+      window.open('https://api.whatsapp.com/send?text=' + encodeURIComponent(msg), '_blank');
+    }
+  }
+
   function init() {
     SafeHer.router.onShow('safe-timer', function() {
       checkSavedTimer();
@@ -298,6 +332,7 @@ SafeHer.timer = (function() {
     init: init,
     start: start,
     cancel: cancel,
+    shareWhatsApp: shareWhatsApp,
     setPresetMinutes: setPresetMinutes,
     getCurrentTimer: function() { return currentTimer; }
   };

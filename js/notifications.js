@@ -121,9 +121,9 @@ SafeHer.notifications = (function() {
           var phone = (c.phone || '').trim();
           var initial = (name.charAt(0) || '?').toUpperCase();
           var cleanPhone = phone.replace(/\D/g, '');
-          var waPhone = cleanPhone.length === 10 ? ('91' + cleanPhone) : cleanPhone;
-          var testMsg = encodeURIComponent('SafeHer Emergency Alert Test: ' + name + ', you are set up as an emergency contact on SafeHer.');
-          var testUrl = waPhone ? ('https://wa.me/' + waPhone + '?text=' + testMsg) : '#';
+          var waPhone = SafeHer.formatWhatsAppPhone ? SafeHer.formatWhatsAppPhone(phone) : (cleanPhone.length === 10 ? ('91' + cleanPhone) : cleanPhone);
+          var rawTestMsg = 'SafeHer Emergency Alert Test: ' + name + ', you are set up as an emergency contact on SafeHer.';
+          var testUrl = waPhone ? (SafeHer.buildWhatsAppUrl ? SafeHer.buildWhatsAppUrl(phone, rawTestMsg) : ('https://wa.me/' + waPhone + '?text=' + encodeURIComponent(rawTestMsg))) : '#';
 
           html += '<div style="display:flex;align-items:center;justify-content:space-between;padding:8px 0;border-bottom:1px solid #F3F4F6;">';
           html += '<div style="display:flex;align-items:center;gap:10px;min-width:0;">';
@@ -273,7 +273,11 @@ SafeHer.notifications = (function() {
       '🚓 Alerted Police: ' + trackUrl + '&action=police_alerted\n' +
       '✅ Safe with me: ' + trackUrl + '&action=safe_with_me\n\n' +
       'Please contact ' + userName + ' immediately or call Police (112).';
-    window.open('https://wa.me/?text=' + encodeURIComponent(fullTestMsg), '_blank');
+    if (SafeHer.openWhatsApp) {
+      SafeHer.openWhatsApp('', fullTestMsg);
+    } else {
+      window.open('https://api.whatsapp.com/send?text=' + encodeURIComponent(fullTestMsg), '_blank');
+    }
   }
 
   // ── 5. Delivery Log List ─────────────────────────────────────
@@ -451,13 +455,13 @@ SafeHer.deliveryTracker = (function() {
     var firstPhone = '';
     for (var j = 0; j < state.contacts.length; j++) {
       if (state.contacts[j].phone) {
-        firstPhone = state.contacts[j].phone.replace(/\D/g, '');
+        firstPhone = state.contacts[j].phone;
         break;
       }
     }
-    var waPhone = firstPhone ? (firstPhone.length === 10 ? ('91' + firstPhone) : firstPhone) : '';
-    var waUrl = waPhone ? ('https://wa.me/' + waPhone + '?text=' + encMsg) : ('https://wa.me/?text=' + encMsg);
-    var smsUrl = firstPhone ? ('sms:' + firstPhone + '?body=' + encMsg) : ('sms:?body=' + encMsg);
+    var waPhone = SafeHer.formatWhatsAppPhone ? SafeHer.formatWhatsAppPhone(firstPhone) : firstPhone.replace(/\D/g, '');
+    var waUrl = SafeHer.buildWhatsAppUrl ? SafeHer.buildWhatsAppUrl(firstPhone, state.messageText) : (waPhone ? ('https://wa.me/' + waPhone + '?text=' + encMsg) : ('https://api.whatsapp.com/send?text=' + encMsg));
+    var smsUrl = waPhone ? ('sms:' + waPhone + '?body=' + encMsg) : ('sms:?body=' + encMsg);
 
     // Primary WhatsApp Alert Action Card (No Red Error Warnings!)
     html += '<div style="background:#FFFFFF;border:1.5px solid #BBF7D0;border-radius:14px;padding:14px 16px;margin-bottom:14px;box-shadow:0 2px 8px rgba(37,211,102,0.12);">';
@@ -491,8 +495,8 @@ SafeHer.deliveryTracker = (function() {
         var cName = c.name || 'Contact';
         var cPhone = (c.phone || '').trim();
         var cPhoneClean = cPhone.replace(/\D/g, '');
-        var cWaPhone = cPhoneClean.length === 10 ? ('91' + cPhoneClean) : cPhoneClean;
-        var perWaUrl = cWaPhone ? ('https://wa.me/' + cWaPhone + '?text=' + encMsg) : waUrl;
+        var cWaPhone = SafeHer.formatWhatsAppPhone ? SafeHer.formatWhatsAppPhone(cPhone) : (cPhoneClean.length === 10 ? ('91' + cPhoneClean) : cPhoneClean);
+        var perWaUrl = cWaPhone ? (SafeHer.buildWhatsAppUrl ? SafeHer.buildWhatsAppUrl(cPhone, state.messageText) : ('https://wa.me/' + cWaPhone + '?text=' + encMsg)) : waUrl;
 
         html += '<div style="display:flex;align-items:center;justify-content:space-between;padding:6px 8px;background:#F9FAFB;border-radius:8px;border:1px solid #E5E7EB;">';
         html += '<div style="display:flex;align-items:center;gap:8px;min-width:0;">';

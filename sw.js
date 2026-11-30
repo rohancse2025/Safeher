@@ -1,5 +1,5 @@
 // sw.js - SafeHer Service Worker with offline caching for GitHub Pages
-var CACHE_NAME = 'safeher-v94';
+var CACHE_NAME = 'safeher-v95';
 
 var ASSETS = [
   './',
@@ -42,6 +42,7 @@ var ASSETS = [
   './js/notifications.js',
   './js/pocket_guard.js',
   './js/live_sentinel.js',
+  './js/safe_routes.js',
   './assets/logo.png',
   './assets/icon-192.png',
   './assets/icon-512.png',

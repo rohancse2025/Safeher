@@ -1178,23 +1178,26 @@ SafeHer.sos = (function() {
     var contacts = (SafeHer.api && SafeHer.api.getContacts ? SafeHer.api.getContacts() : []) || [];
     var targetPhone = '';
     if (contacts.length === 1 && contacts[0].phone) {
-      var p = (contacts[0].phone || '').replace(/\D/g, '');
-      if (p.length === 10) targetPhone = '91' + p;
-      else if (p.length > 10) targetPhone = p;
+      targetPhone = contacts[0].phone;
     }
     var message = buildAlertMessage();
-    var waUrl = targetPhone
-      ? ('https://wa.me/' + targetPhone + '?text=' + encodeURIComponent(message))
-      : ('https://api.whatsapp.com/send?text=' + encodeURIComponent(message));
-    window.open(waUrl, '_blank');
+    if (SafeHer.openWhatsApp) {
+      SafeHer.openWhatsApp(targetPhone, message);
+    } else {
+      window.open('https://api.whatsapp.com/send?text=' + encodeURIComponent(message), '_blank');
+    }
   }
 
   function sendDirectWhatsApp(phone) {
-    var clean = (phone || '').replace(/\D/g, '');
-    if (clean.length === 10) clean = '91' + clean;
     var message = buildAlertMessage();
-    var url = clean ? ('https://wa.me/' + clean + '?text=' + encodeURIComponent(message)) : ('https://api.whatsapp.com/send?text=' + encodeURIComponent(message));
-    window.open(url, '_blank');
+    if (SafeHer.openWhatsApp) {
+      SafeHer.openWhatsApp(phone, message);
+    } else {
+      var clean = (phone || '').replace(/\D/g, '');
+      if (clean.length === 10) clean = '91' + clean;
+      var url = clean ? ('https://wa.me/' + clean + '?text=' + encodeURIComponent(message)) : ('https://api.whatsapp.com/send?text=' + encodeURIComponent(message));
+      window.open(url, '_blank');
+    }
   }
 
   function sendDirectSms(phone) {

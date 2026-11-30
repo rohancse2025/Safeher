@@ -4046,10 +4046,10 @@ SafeHer.escort = (function() {
       try { SafeHer.api.notifyEscortArrived(lastEndedEscortId); } catch(e) {}
     }
 
-    try {
-      window.open(waUrl, '_blank');
-    } catch(e) {
-      window.location.href = waUrl;
+    if (SafeHer.openWhatsApp) {
+      SafeHer.openWhatsApp(targetPhone, msg);
+    } else {
+      window.open(waUrl, '_blank', 'noopener,noreferrer');
     }
   }
 
@@ -4129,10 +4129,10 @@ SafeHer.escort = (function() {
       ? ('https://wa.me/' + targetPhone + '?text=' + encodeURIComponent(shareText))
       : ('https://api.whatsapp.com/send?text=' + encodeURIComponent(shareText));
 
-    try {
-      window.location.href = waUrl;
-    } catch(e) {
-      window.open(waUrl, '_blank');
+    if (SafeHer.openWhatsApp) {
+      SafeHer.openWhatsApp(targetPhone, shareText);
+    } else {
+      window.open(waUrl, '_blank', 'noopener,noreferrer');
     }
   }
 

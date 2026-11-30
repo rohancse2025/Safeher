@@ -53,6 +53,7 @@ SafeHer.contacts = (function() {
       var closeBadge = isClose ? ' <span class="contact-badge" style="background:#FFE4E6;color:#9E1B32;">Close</span>' : '';
       var contactKey = String(c.id || c.phone || i);
 
+      var waHref = SafeHer.buildWhatsAppUrl ? SafeHer.buildWhatsAppUrl(c.phone, '') : ('https://wa.me/' + encodeURIComponent((c.phone || '').replace(/\D/g, '')));
       html += '<div class="contact-card">' +
         '<div class="contact-left">' +
           '<div class="contact-avatar">' + escapeHtml(initial) + '</div>' +
@@ -66,7 +67,7 @@ SafeHer.contacts = (function() {
           '</div>' +
         '</div>' +
         '<div class="contact-actions">' +
-          '<a class="contact-action-btn" href="https://wa.me/91' + encodeURIComponent((c.phone || '').replace(/\D/g, '')) + '" target="_blank" rel="noopener noreferrer" style="color:#25D366;" aria-label="WhatsApp ' + escapeHtml(c.name) + '">' +
+          '<a class="contact-action-btn" href="' + escapeHtml(waHref) + '" target="_blank" rel="noopener noreferrer" style="color:#25D366;" aria-label="WhatsApp ' + escapeHtml(c.name) + '">' +
             '<span class="material-symbols-rounded">chat</span>' +
           '</a>' +
           '<a class="contact-action-btn call" href="tel:' + encodeURIComponent((c.phone || '').replace(/[^\d+]/g, '')) + '" aria-label="Call ' + escapeHtml(c.name) + '">' +

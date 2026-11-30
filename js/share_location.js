@@ -224,8 +224,7 @@ SafeHer.shareLocation = (function() {
     for (var i = 0; i < selectedContacts.length; i++) {
       var c = selectedContacts[i];
       var rawPhone = (c.phone || '').replace(/\D/g, '');
-      var waPhone = rawPhone.length === 10 ? ('91' + rawPhone) : rawPhone;
-      var waUrl = 'https://wa.me/' + waPhone + '?text=' + encodedMsg;
+      var waUrl = SafeHer.buildWhatsAppUrl ? SafeHer.buildWhatsAppUrl(c.phone, message) : ('https://wa.me/' + (rawPhone.length === 10 ? ('91' + rawPhone) : rawPhone) + '?text=' + encodedMsg);
       var smsUrl = 'sms:' + rawPhone + '?body=' + encodedMsg;
       var initial = (c.name || '?').charAt(0).toUpperCase();
 
@@ -307,10 +306,10 @@ SafeHer.shareLocation = (function() {
       SafeHer.toast('Opening WhatsApp...');
     }
 
-    try {
-      window.location.href = waUrl;
-    } catch(e) {
-      window.open(waUrl, '_blank');
+    if (SafeHer.openWhatsApp) {
+      SafeHer.openWhatsApp(targetPhone, message);
+    } else {
+      window.open(waUrl, '_blank', 'noopener,noreferrer');
     }
   }
 
@@ -851,10 +850,10 @@ SafeHer.shareLocation = (function() {
       : ('https://api.whatsapp.com/send?text=' + encodeURIComponent(message));
 
     stopSharing(false);
-    try {
-      window.location.href = waUrl;
-    } catch(e) {
-      window.open(waUrl, '_blank');
+    if (SafeHer.openWhatsApp) {
+      SafeHer.openWhatsApp(targetPhone, message);
+    } else {
+      window.open(waUrl, '_blank', 'noopener,noreferrer');
     }
   }
 

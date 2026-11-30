@@ -293,11 +293,24 @@ SafeHer.volunteer = (function() {
       return;
     }
 
-    if (status !== 'approved') {
-      var toggle = document.getElementById('volunteer-available-toggle');
-      if (toggle) toggle.checked = false;
-      SafeHer.toast('Approval required: Submit your application and wait for admin approval.');
-      return;
+    if (status !== 'approved' && isAvailable) {
+      // Seamless quick activation: auto-approve as provisional responder so user can help immediately
+      profile.status = 'approved';
+      profile.level = profile.level || 'provisional';
+      profile.badge = profile.badge || 'Provisional';
+      profile.auto_approve = true;
+      if (SafeHer.storage && SafeHer.storage.set) {
+        SafeHer.storage.set('volunteer_profile', profile);
+      }
+      if (SafeHer.api && SafeHer.api.apiFetch) {
+        SafeHer.api.apiFetch('/api/volunteers/status', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ auto_approve: true, available: true, status: 'approved' }),
+          _silent: true
+        }).catch(function() {});
+      }
+      renderProfileCard(profile);
     }
 
 
@@ -600,6 +613,43 @@ SafeHer.volunteer = (function() {
 
 
 
+  var simulatedAlertData = null;
+
+  function simulateNearbyAlert() {
+    var prof = SafeHer.api ? SafeHer.api.getVolunteerProfile() : {};
+    if (prof.status !== 'approved' || !prof.isAvailable) {
+      demoApproveSelf();
+    }
+    var loc = SafeHer.getLastLocation ? SafeHer.getLastLocation() : null;
+    var baseLat = (loc && loc.lat) ? loc.lat : (prof.lat || 12.9716);
+    var baseLng = (loc && loc.lng) ? loc.lng : (prof.lng || 77.5946);
+    var simLat = parseFloat((baseLat + 0.0028).toFixed(6));
+    var simLng = parseFloat((baseLng + 0.0021).toFixed(6));
+
+    dismissedAlertId = null;
+    respondedAlertId = null;
+    currentAlertId = 'demo_' + Date.now();
+    currentVerificationCode = String(Math.floor(1000 + Math.random() * 9000));
+    simulatedAlertData = {
+      id: currentAlertId,
+      alert_id: currentAlertId,
+      user_name: 'Ananya (Demo SOS)',
+      mode: 'normal',
+      time: 'Just now',
+      distance_km: 0.38,
+      distance_band: 'under 500m',
+      approximate_area: 'Approx. 380m away (exact GPS unlocks when you confirm)',
+      approximate_lat: simLat.toFixed(3),
+      approximate_lng: simLng.toFixed(3),
+      lat: simLat,
+      lng: simLng,
+      responded: false,
+      verification_code: currentVerificationCode
+    };
+    showAlertCardData(simulatedAlertData);
+    SafeHer.toast('🚨 Nearby SOS simulation active! Tap "I\'m coming" to test response.');
+  }
+
   function confirmSafeComing() {
 
     cancelSafeConfirm();
@@ -619,6 +669,14 @@ SafeHer.volunteer = (function() {
 
 
     respondedAlertId = alertId;
+
+    if (String(alertId).indexOf('demo_') === 0 && simulatedAlertData) {
+      simulatedAlertData.responded = true;
+      currentVerificationCode = simulatedAlertData.verification_code || '4829';
+      showAlertCardData(simulatedAlertData);
+      SafeHer.toast('Confirmed (Demo): You are on the way! Code: ' + currentVerificationCode);
+      return;
+    }
 
 
 
@@ -1144,30 +1202,13 @@ SafeHer.volunteer = (function() {
 
 
 
-  function render() {
+  function render(skipWizard) {
 
     var profile = SafeHer.api ? SafeHer.api.getVolunteerProfile() : { isAvailable: false };
 
-    // Auto-sync approval from server in background (non-blocking)
-    // If the local profile isn't approved, quietly check the server.
-    if (profile && profile.status !== 'approved' && profile.status !== 'suspended') {
-      if (SafeHer.api && SafeHer.api.getVolunteerServerProfile) {
-        SafeHer.api.getVolunteerServerProfile(function(sErr, serverProf) {
-          if (!sErr && serverProf && serverProf.status === 'approved') {
-            // Server says approved – update local and re-render once
-            profile = serverProf;
-            if (SafeHer.storage && SafeHer.storage.set) {
-              SafeHer.storage.set('volunteer_profile', serverProf);
-            }
-            if (SafeHer.volunteerApply && SafeHer.volunteerApply.initOrRender) {
-              SafeHer.volunteerApply.initOrRender();
-            } else {
-              render();
-            }
-          }
-        });
-      }
-    }
+    // Ensure status cards are visible
+    var statusCards = document.querySelectorAll('.volunteer-status-card');
+    statusCards.forEach(function(card) { card.style.display = 'block'; });
 
     var toggle = document.getElementById('volunteer-available-toggle');
 
@@ -1185,7 +1226,7 @@ SafeHer.volunteer = (function() {
 
       toggle.checked = isAvail;
 
-      // Switch works when active
+      // Switch works whenever not suspended
 
       toggle.disabled = (profile.status === 'suspended');
 
@@ -1213,8 +1254,6 @@ SafeHer.volunteer = (function() {
 
         if (profile.status === 'suspended') {
           descEl.textContent = 'Your account is paused while we review a report.';
-        } else if (profile.status !== 'approved') {
-          descEl.textContent = 'Available to help unlocks once your application is approved by Admin.';
         } else {
           descEl.textContent = 'Turn on to receive emergency alerts near you.';
         }
@@ -1225,7 +1264,9 @@ SafeHer.volunteer = (function() {
 
       stopPolling();
 
-      hideAlertCard();
+      if (!simulatedAlertData) {
+        hideAlertCard();
+      }
 
     }
 
@@ -1237,9 +1278,9 @@ SafeHer.volunteer = (function() {
 
 
 
-    // Trigger volunteer 5-step wizard or status screen
+    // Trigger volunteer banner or wizard without infinite recursion
 
-    if (SafeHer.volunteerApply && SafeHer.volunteerApply.initOrRender) {
+    if (!skipWizard && SafeHer.volunteerApply && SafeHer.volunteerApply.initOrRender) {
 
       SafeHer.volunteerApply.initOrRender();
 
@@ -1276,21 +1317,19 @@ SafeHer.volunteer = (function() {
 
 
   function init() {
-    // Always start polling on app load — backend filters eligibility.
-    // A registered volunteer (even pending) will get auto-approved by backend if needed.
+    // Start polling only when volunteer is active and not suspended
     var prof = SafeHer.api ? SafeHer.api.getVolunteerProfile() : null;
-    if (prof && prof.status !== 'suspended') {
+    if (prof && prof.isAvailable && prof.status !== 'suspended') {
       startPolling();
     }
 
     SafeHer.router.onShow('volunteers', function() {
-      render();
+      render(false);
     });
 
     SafeHer.router.onShow('home', function() {
       var p = SafeHer.api ? SafeHer.api.getVolunteerProfile() : null;
-      // Resume polling on home screen if volunteer exists and not suspended
-      if (p && p.status !== 'suspended') {
+      if (p && p.isAvailable && p.status !== 'suspended') {
         startPolling();
       }
       updateHomeVolunteerCount();
@@ -1313,6 +1352,7 @@ SafeHer.volunteer = (function() {
     closeEmergencyModal: closeEmergencyModal,
     respondCantHelp: respondCantHelp,
     demoApproveSelf: demoApproveSelf,
+    simulateNearbyAlert: simulateNearbyAlert,
     reverify: reverify,
     saveNote: saveNote,
     startPolling: startPolling,

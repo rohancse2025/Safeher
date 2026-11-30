@@ -42,13 +42,63 @@ SafeHer.setLastLocation = function(lat, lng) {
   } catch(e) {}
 };
 
+/* ─── Universal WhatsApp Phone Normalizer & Launcher ────── */
+SafeHer.formatWhatsAppPhone = function(phone) {
+  var digits = String(phone || '').replace(/\D/g, '');
+  if (!digits) return '';
+  if (digits.length === 14 && digits.indexOf('9191') === 0) {
+    digits = digits.slice(2);
+  }
+  if (digits.length === 11 && digits.charAt(0) === '0') {
+    digits = digits.slice(1);
+  }
+  if (digits.length === 10) {
+    return '91' + digits;
+  }
+  return digits;
+};
+
+SafeHer.buildWhatsAppUrl = function(phone, message) {
+  var clean = SafeHer.formatWhatsAppPhone(phone);
+  var enc = message ? encodeURIComponent(message) : '';
+  if (clean) {
+    return 'https://wa.me/' + clean + (enc ? ('?text=' + enc) : '');
+  }
+  return 'https://api.whatsapp.com/send' + (enc ? ('?text=' + enc) : '');
+};
+
+SafeHer.openWhatsApp = function(phone, message) {
+  var url = SafeHer.buildWhatsAppUrl(phone, message);
+  var win = null;
+  try {
+    win = window.open(url, '_blank', 'noopener,noreferrer');
+  } catch(e) {
+    win = null;
+  }
+  if (!win || win.closed) {
+    try {
+      var a = document.createElement('a');
+      a.href = url;
+      a.target = '_blank';
+      a.rel = 'noopener noreferrer';
+      a.style.display = 'none';
+      document.body.appendChild(a);
+      a.click();
+      setTimeout(function() { if (a.parentNode) a.parentNode.removeChild(a); }, 500);
+    } catch(e2) {
+      window.location.href = url;
+    }
+  }
+  return url;
+};
+
 /* ─── Router ─────────────────────────────────────────────── */
 SafeHer.router = (function() {
   // screens where the bottom nav must stay hidden
   var NO_NAV = [
     'splash', 'onboarding',
     'auth', 'register', 'verify-otp', 'signup-success', 'login',
-    'fake-call', 'location', 'live-location', 'share-location', 'map',
+    'fake-call', 'location', 'live-location', 'share-location', 'map', 'safe-routes',
     'helplines', 'help-rights', 'complaint-letter', 'evidence-checklist', 'nearby-places', 'police', 'volunteers', 'safe-timer',
     'evidence', 'sos-active', 'silent-mode', 'emergency-mode', 'set-pin', 'change-pin', '404', 'history', 'ride', 'ride-check', 'record-evidence', 'evidence-vault', 'escort', 'notifications'
   ];
@@ -306,6 +356,7 @@ window.addEventListener('DOMContentLoaded', function() {
   if (SafeHer.vault && SafeHer.vault.init) SafeHer.vault.init();
   if (SafeHer.notifications && SafeHer.notifications.init) SafeHer.notifications.init();
   if (SafeHer.pocketGuard && SafeHer.pocketGuard.init) SafeHer.pocketGuard.init();
+  if (SafeHer.safeRoutes && SafeHer.safeRoutes.init) SafeHer.safeRoutes.init();
 
   // Continuous global background GPS acquisition on app launch
   if (navigator.geolocation) {

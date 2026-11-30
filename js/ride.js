@@ -1395,11 +1395,14 @@ SafeHer.ride = (function() {
     }
     if (targetPhone.length === 10) targetPhone = '91' + targetPhone;
 
-    var waUrl = targetPhone
-      ? ('https://wa.me/' + targetPhone + '?text=' + encodeURIComponent(message))
-      : ('https://api.whatsapp.com/send?text=' + encodeURIComponent(message));
-
-    window.open(waUrl, '_blank');
+    if (SafeHer.openWhatsApp) {
+      SafeHer.openWhatsApp(targetPhone, message);
+    } else {
+      var waUrl = targetPhone
+        ? ('https://wa.me/' + targetPhone + '?text=' + encodeURIComponent(message))
+        : ('https://api.whatsapp.com/send?text=' + encodeURIComponent(message));
+      window.open(waUrl, '_blank', 'noopener,noreferrer');
+    }
   }
 
   function copyRideText(text) {
@@ -1537,9 +1540,17 @@ SafeHer.ride = (function() {
 
     var waBtn = document.getElementById('ride-safely-wa-btn');
     if (waBtn) {
-      waBtn.innerHTML = '✅ WhatsApp Notified';
+      waBtn.innerHTML = 'Send Safe Arrival via WhatsApp';
       waBtn.onclick = function() {
-        window.open('https://wa.me/?text=' + encodeURIComponent(message), '_blank');
+        var contacts = (SafeHer.api && SafeHer.api.getContacts) ? SafeHer.api.getContacts() : [];
+        var firstPhone = (record && record.contacts && record.contacts[0] && record.contacts[0].phone)
+          ? record.contacts[0].phone
+          : (contacts[0] && contacts[0].phone ? contacts[0].phone : '');
+        if (SafeHer.openWhatsApp) {
+          SafeHer.openWhatsApp(firstPhone, message);
+        } else {
+          window.open('https://api.whatsapp.com/send?text=' + encodeURIComponent(message), '_blank');
+        }
       };
     }
 
