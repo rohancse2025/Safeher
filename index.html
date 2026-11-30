@@ -452,22 +452,23 @@
         </div>
       </div>
 
-      <!-- Prevention & Community Intelligence: Safe Routes & Harassment Reporting -->
-      <div style="margin: 0 0 14px 0; display: grid; grid-template-columns: 1fr 1fr; gap: 10px;">
-        <button type="button" onclick="SafeHer.safeRoutes ? SafeHer.safeRoutes.open('routes') : SafeHer.router.go('safe-routes')" style="display:flex;align-items:center;gap:8px;background:#ECFDF5;border:1.5px solid #A7F3D0;border-radius:14px;padding:10px 12px;cursor:pointer;text-align:left;">
-          <span class="material-symbols-rounded" style="color:#059669;font-size:22px;flex-shrink:0;">alt_route</span>
-          <div style="min-width:0;">
-            <div style="font-size:12px;font-weight:800;color:#065F46;">Safe Routes</div>
-            <div style="font-size:10px;color:#047857;">Avoid dark zones</div>
+      <!-- Area Safety Intelligence Card (Matches Safety Network UI) -->
+      <div style="margin: 0 0 16px 0; background: #FFFFFF; border: 1.5px solid #F3C2CE; border-radius: var(--radius-tile); padding: 12px 14px; box-shadow: 0 2px 6px rgba(158, 27, 50, 0.05);">
+        <div style="display: flex; align-items: center; justify-content: space-between; margin-bottom: 10px;">
+          <div style="display: flex; align-items: center; gap: 8px;">
+            <span class="material-symbols-rounded" style="color: var(--crimson); font-size: 19px;">explore</span>
+            <span style="font-size: 13px; font-weight: 700; color: var(--text-dark);">Street Safety &amp; Routing</span>
           </div>
-        </button>
-        <button type="button" onclick="SafeHer.safeRoutes ? SafeHer.safeRoutes.open('report') : SafeHer.router.go('safe-routes')" style="display:flex;align-items:center;gap:8px;background:#FFF7ED;border:1.5px solid #FED7AA;border-radius:14px;padding:10px 12px;cursor:pointer;text-align:left;">
-          <span class="material-symbols-rounded" style="color:#EA580C;font-size:22px;flex-shrink:0;">add_location_alt</span>
-          <div style="min-width:0;">
-            <div style="font-size:12px;font-weight:800;color:#9A3412;">Report Hazard</div>
-            <div style="font-size:10px;color:#C2410C;">Harassment &amp; spots</div>
-          </div>
-        </button>
+          <span id="home-area-safety-badge" style="background: #F3F4F6; color: #374151; font-size: 10px; font-weight: 700; padding: 2px 8px; border-radius: 10px;">Live OSM</span>
+        </div>
+        <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 8px;">
+          <button type="button" onclick="SafeHer.safeRoutes ? SafeHer.safeRoutes.open('routes') : SafeHer.router.go('safe-routes')" class="btn btn-crimson" style="height: 36px; min-height: 36px; font-size: 12px; padding: 0 10px; border-radius: 10px;">
+            <span class="material-symbols-rounded" style="font-size: 16px;">alt_route</span>Safe Route
+          </button>
+          <button type="button" onclick="SafeHer.safeRoutes ? SafeHer.safeRoutes.open('report') : SafeHer.router.go('safe-routes')" class="btn btn-outline" style="height: 36px; min-height: 36px; font-size: 12px; padding: 0 10px; border-radius: 10px; border-color: var(--crimson); color: var(--crimson);">
+            <span class="material-symbols-rounded" style="font-size: 16px;">flag</span>Report Incident
+          </button>
+        </div>
       </div>
 
       <!-- Tile grid: Core Safety Tools (EXACTLY 2 rows by 3 columns = 6 tiles) -->
@@ -847,40 +848,63 @@
       <button class="topbar-back" onclick="SafeHer.router.go('home')" aria-label="Back to Home">
         <span class="material-symbols-rounded">arrow_back</span>
       </button>
-      <span class="topbar-title">Safe Routes &amp; Hazard Map</span>
+      <span class="topbar-title">Safe Routes &amp; Hazard Intel</span>
     </div>
     <div class="page-wrap" style="padding-bottom: 28px;">
       <!-- Mode Switcher Tabs -->
-      <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-bottom: 12px;">
+      <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-bottom: 10px;">
         <button type="button" id="sr-tab-routes" onclick="SafeHer.safeRoutes.switchTab('routes')" style="padding: 10px; border-radius: 10px; border: none; font-size: 13px; font-weight: 700; cursor: pointer; background: var(--crimson); color: #FFFFFF;">
-          🛡️ Safe Route Finder
+          Safe Route Engine
         </button>
         <button type="button" id="sr-tab-report" onclick="SafeHer.safeRoutes.switchTab('report')" style="padding: 10px; border-radius: 10px; border: none; font-size: 13px; font-weight: 700; cursor: pointer; background: #F3F4F6; color: #374151;">
-          ⚠️ Report Harassment
+          Harassment Report
         </button>
+      </div>
+
+      <!-- Live Telemetry Bar (Real OSM Infrastructure + Community Reports) -->
+      <div id="sr-telemetry-bar" style="display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; margin-bottom: 10px;">
+        <div style="background:#FFFFFF;border:1px solid var(--border-color);border-radius:10px;padding:7px 8px;text-align:center;">
+          <div id="sr-stat-grade" style="font-size:15px;font-weight:800;color:var(--crimson);">--</div>
+          <div style="font-size:10px;color:var(--text-gray);">Area Score</div>
+        </div>
+        <div style="background:#FFFFFF;border:1px solid var(--border-color);border-radius:10px;padding:7px 8px;text-align:center;">
+          <div id="sr-stat-havens" style="font-size:15px;font-weight:800;color:#059669;">--</div>
+          <div style="font-size:10px;color:var(--text-gray);">Safe Havens</div>
+        </div>
+        <div style="background:#FFFFFF;border:1px solid var(--border-color);border-radius:10px;padding:7px 8px;text-align:center;">
+          <div id="sr-stat-reports" style="font-size:15px;font-weight:800;color:#D97706;">0</div>
+          <div style="font-size:10px;color:var(--text-gray);">Incidents</div>
+        </div>
       </div>
 
       <!-- Interactive Hazard & Safe Route Map -->
-      <div style="border-radius: 14px; overflow: hidden; border: 1.5px solid var(--border-color); margin-bottom: 10px;">
-        <div id="safe-routes-map" style="height: 240px; width: 100%; background: #E5E7EB;"></div>
+      <div style="border-radius: 14px; overflow: hidden; border: 1.5px solid var(--border-color); margin-bottom: 8px;">
+        <div id="safe-routes-map" style="height: 250px; width: 100%; background: #E5E7EB;"></div>
       </div>
 
       <!-- Legend -->
-      <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:6px;background:#FFFFFF;border:1px solid var(--border-color);border-radius:10px;padding:8px 12px;margin-bottom:14px;font-size:11px;font-weight:600;color:#374151;">
-        <span>🔴 Harassment</span>
-        <span>🟡 Dark / Isolated</span>
-        <span>🟢 Safe Hub / Safest Path</span>
+      <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:6px;background:#FFFFFF;border:1px solid var(--border-color);border-radius:10px;padding:7px 10px;margin-bottom:12px;font-size:10px;font-weight:600;color:#374151;">
+        <span>🔵 You</span>
+        <span>🛡️ Police/Hospital</span>
+        <span>🔴 Incident Zone</span>
+        <span>🟩 Safest Road</span>
       </div>
 
       <!-- Panel 1: Safe Route Finder -->
       <div id="sr-panel-routes">
-        <div style="background:#FFFFFF;border:1px solid var(--border-color);border-radius:14px;padding:14px;margin-bottom:14px;">
-          <label for="sr-dest-input" style="font-size:12px;font-weight:700;color:var(--text-dark);display:block;margin-bottom:6px;">Where are you walking or commuting?</label>
-          <div style="display:flex;gap:8px;">
-            <input type="text" id="sr-dest-input" class="form-input" placeholder="e.g. MG Road Metro, Indiranagar..." style="flex:1;margin:0;font-size:13px;" />
-            <button type="button" class="btn btn-crimson" onclick="SafeHer.safeRoutes.findSafeRoutes()" style="padding:0 14px;height:42px;min-height:42px;font-size:13px;white-space:nowrap;">Find Safe</button>
+        <div style="background:#FFFFFF;border:1px solid var(--border-color);border-radius:14px;padding:12px;margin-bottom:12px;">
+          <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:8px;">
+            <label for="sr-dest-input" style="font-size:12px;font-weight:700;color:var(--text-dark);">Destination</label>
+            <div style="display:flex;align-items:center;gap:4px;background:#F3F4F6;border-radius:8px;padding:2px;">
+              <button type="button" id="sr-time-day" onclick="SafeHer.safeRoutes.setTimeMode('day')" style="border:none;border-radius:6px;padding:3px 8px;font-size:10px;font-weight:700;cursor:pointer;background:transparent;color:#4B5563;">☀️ Day</button>
+              <button type="button" id="sr-time-night" onclick="SafeHer.safeRoutes.setTimeMode('night')" style="border:none;border-radius:6px;padding:3px 8px;font-size:10px;font-weight:700;cursor:pointer;background:#111827;color:#FFFFFF;">🌙 Night (7PM+)</button>
+            </div>
           </div>
-          <p style="font-size:11px;color:var(--text-gray);margin:8px 0 0;">Compares alternate roads and scores them against reported harassment hotspots, street lighting, and safe hubs.</p>
+          <div style="display:flex;gap:8px;">
+            <input type="text" id="sr-dest-input" class="form-input" placeholder="Search street, metro, landmark..." style="flex:1;margin:0;font-size:13px;" />
+            <button type="button" class="btn btn-crimson" onclick="SafeHer.safeRoutes.findSafeRoutes()" style="padding:0 14px;height:42px;min-height:42px;font-size:13px;white-space:nowrap;">Analyze</button>
+          </div>
+          <p style="font-size:11px;color:var(--text-gray);margin:8px 0 0;">Compares real pedestrian paths vs. lit arterial roads using OpenStreetMap amenities, road class, and community reports.</p>
         </div>
         <div id="sr-routes-results"></div>
       </div>
@@ -888,11 +912,11 @@
       <!-- Panel 2: Harassment & Hazard Reporting Platform -->
       <div id="sr-panel-report" style="display:none;">
         <div style="background:#FFFFFF;border:1px solid var(--border-color);border-radius:14px;padding:14px;margin-bottom:14px;">
-          <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:8px;">
-            <span style="font-size:13px;font-weight:700;color:var(--text-dark);">Drop a Community Safety Report</span>
+          <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:6px;">
+            <span style="font-size:13px;font-weight:700;color:var(--text-dark);">Report Unsafe Spot or Harassment</span>
             <button type="button" onclick="SafeHer.safeRoutes.useCurrentLocationForReport()" style="background:#EFF6FF;color:#1D4ED8;border:1px solid #BFDBFE;border-radius:8px;padding:4px 8px;font-size:11px;font-weight:700;cursor:pointer;">Use My GPS</button>
           </div>
-          <p id="sr-picked-coords" style="font-size:11px;color:#6B7280;margin:0 0 10px;">Tap anywhere on the map above to pin exact location, or uses your GPS.</p>
+          <p id="sr-picked-coords" style="font-size:11px;color:#6B7280;margin:0 0 10px;">Tap anywhere on the map above to auto-detect street address, or use GPS.</p>
 
           <label for="sr-report-category" style="font-size:12px;font-weight:600;color:var(--text-dark);display:block;margin-bottom:4px;">Incident / Hazard Category</label>
           <select id="sr-report-category" class="form-input" style="margin-bottom:10px;font-size:13px;">
@@ -905,30 +929,30 @@
             <option value="safe_hub">Verified Safe Hub / Well-Lit Spot</option>
           </select>
 
-          <label for="sr-report-area" style="font-size:12px;font-weight:600;color:var(--text-dark);display:block;margin-bottom:4px;">Landmark / Street Name</label>
-          <input type="text" id="sr-report-area" class="form-input" placeholder="e.g. Near Gate 2 Subway, 12th Cross..." style="margin-bottom:10px;font-size:13px;" />
+          <label for="sr-report-area" style="font-size:12px;font-weight:600;color:var(--text-dark);display:block;margin-bottom:4px;">Detected Street / Landmark</label>
+          <input type="text" id="sr-report-area" class="form-input" placeholder="Tap map or enter street / landmark..." style="margin-bottom:10px;font-size:13px;" />
 
-          <label for="sr-report-severity" style="font-size:12px;font-weight:600;color:var(--text-dark);display:block;margin-bottom:4px;">Severity Level (1 = Low, 5 = Critical)</label>
+          <label for="sr-report-severity" style="font-size:12px;font-weight:600;color:var(--text-dark);display:block;margin-bottom:4px;">Risk Severity</label>
           <select id="sr-report-severity" class="form-input" style="margin-bottom:10px;font-size:13px;">
-            <option value="5">5 - Critical Risk</option>
+            <option value="5">5 - Critical Risk (Immediate Avoidance)</option>
             <option value="4" selected>4 - High Risk</option>
             <option value="3">3 - Moderate Caution</option>
             <option value="2">2 - Mild Concern</option>
-            <option value="1">1 - Safe Hub / Informational</option>
+            <option value="1">1 - Verified Safe Spot</option>
           </select>
 
-          <label for="sr-report-desc" style="font-size:12px;font-weight:600;color:var(--text-dark);display:block;margin-bottom:4px;">What happened? (Optional)</label>
-          <textarea id="sr-report-desc" class="form-input" rows="2" placeholder="Describe lighting, time of day, or incident details to warn others..." style="margin-bottom:10px;font-size:13px;"></textarea>
+          <label for="sr-report-desc" style="font-size:12px;font-weight:600;color:var(--text-dark);display:block;margin-bottom:4px;">Incident Details</label>
+          <textarea id="sr-report-desc" class="form-input" rows="2" placeholder="Describe what occurred, lighting conditions, or time of day..." style="margin-bottom:10px;font-size:13px;"></textarea>
 
           <label style="display:flex;align-items:center;gap:8px;font-size:12px;color:var(--text-dark);margin-bottom:12px;cursor:pointer;">
             <input type="checkbox" id="sr-report-anon" checked />
-            <span>Submit anonymously (identity hidden from public map)</span>
+            <span>Submit anonymously (identity protected)</span>
           </label>
 
-          <button type="button" class="btn btn-crimson" onclick="SafeHer.safeRoutes.submitReport()" style="width:100%;">Submit Safety Report</button>
+          <button type="button" class="btn btn-crimson" onclick="SafeHer.safeRoutes.submitReport()" style="width:100%;">Submit Report &amp; Update Map</button>
         </div>
 
-        <p style="font-size:12px;font-weight:700;color:var(--text-gray);text-transform:uppercase;margin:12px 0 8px;">Nearby Community Reports</p>
+        <p style="font-size:12px;font-weight:700;color:var(--text-gray);text-transform:uppercase;margin:12px 0 8px;">Verified Community Reports</p>
         <div id="sr-reports-feed"></div>
       </div>
     </div>
@@ -3853,6 +3877,6 @@
 <script src="./js/notifications.js?v=95"></script>
 <script src="./js/pocket_guard.js?v=94"></script>
 <script src="./js/live_sentinel.js?v=94"></script>
-<script src="./js/safe_routes.js?v=95"></script>
+<script src="./js/safe_routes.js?v=96"></script>
 </body>
 </html>

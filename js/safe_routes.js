@@ -1,26 +1,46 @@
-// js/safe_routes.js – Safe Route Recommendation Engine & Crowdsourced Harassment Reporting Platform
+// js/safe_routes.js – Real Geospatial Safe Route Engine (OSRM + Overpass OSM) & Harassment Reporting Platform
 SafeHer.safeRoutes = (function() {
   var mapInstance = null;
   var userMarker = null;
+  var havenLayer = null;
   var hazardLayer = null;
   var routeLayer = null;
   var pickPinMarker = null;
+
   var currentLat = 12.9716;
   var currentLng = 77.5946;
   var pickedLat = null;
   var pickedLng = null;
   var reportsCache = [];
+  var safeHavensCache = [];
+  var lastDestination = null;
   var lastRoutes = [];
-  var selectedMode = 'routes'; // 'routes' | 'report'
+  var selectedMode = 'routes';
+  var timeMode = (new Date().getHours() >= 19 || new Date().getHours() <= 5) ? 'night' : 'day';
+
+  var OVERPASS_ENDPOINTS = [
+    'https://overpass-api.de/api/interpreter',
+    'https://overpass.kumi.systems/api/interpreter',
+    'https://lz4.overpass-api.de/api/interpreter'
+  ];
 
   var CATEGORY_META = {
-    harassment: { label: 'Street Harassment / Eve-Teasing', color: '#DC2626', icon: 'report' },
-    stalking: { label: 'Stalking / Following', color: '#B91C1C', icon: 'visibility' },
-    poor_lighting: { label: 'Dark / Poor Street Lighting', color: '#D97706', icon: 'lightbulb' },
-    isolated: { label: 'Isolated / Deserted Stretch', color: '#EA580C', icon: 'wrong_location' },
-    suspicious: { label: 'Suspicious Loitering', color: '#E11D48', icon: 'warning' },
-    unsafe_transport: { label: 'Unsafe Transit Stop', color: '#9333EA', icon: 'directions_bus' },
-    safe_hub: { label: 'Verified Safe Hub / Well-Lit', color: '#16A34A', icon: 'verified_user' }
+    harassment: { label: 'Street Harassment / Eve-Teasing', color: '#DC2626', complaintType: 'street' },
+    stalking: { label: 'Stalking / Following', color: '#B91C1C', complaintType: 'street' },
+    poor_lighting: { label: 'Dark / Broken Streetlights', color: '#D97706', complaintType: 'other' },
+    isolated: { label: 'Isolated / Deserted Stretch', color: '#EA580C', complaintType: 'other' },
+    suspicious: { label: 'Suspicious Gathering / Loitering', color: '#E11D48', complaintType: 'street' },
+    unsafe_transport: { label: 'Unsafe Transit / Auto Stand', color: '#9333EA', complaintType: 'street' },
+    safe_hub: { label: 'Verified Safe Hub / Well-Lit', color: '#16A34A', complaintType: 'other' }
+  };
+
+  var HAVEN_META = {
+    police: { label: 'Police Station', color: '#1D4ED8', badge: 'POL' },
+    hospital: { label: 'Hospital', color: '#059669', badge: 'HOS' },
+    clinic: { label: 'Medical Clinic', color: '#10B981', badge: 'MED' },
+    pharmacy: { label: 'Pharmacy', color: '#0D9488', badge: 'PHM' },
+    fuel: { label: '24/7 Fuel Station', color: '#0284C7', badge: 'FUEL' },
+    atm: { label: 'Bank / ATM', color: '#4F46E5', badge: 'ATM' }
   };
 
   function escapeHtml(str) {
@@ -44,59 +64,95 @@ SafeHer.safeRoutes = (function() {
     return R * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
   }
 
-  function getDefaultSeedReports(lat, lng) {
-    return [
-      {
-        id: 'seed_1',
-        lat: parseFloat((lat + 0.0022).toFixed(6)),
-        lng: parseFloat((lng + 0.0014).toFixed(6)),
-        area_name: 'Back Alley Shortcut',
-        category: 'poor_lighting',
-        severity: 4,
-        description: 'Streetlights non-functional after 8 PM; low pedestrian visibility.',
-        time_of_day: 'night',
-        confirmations: 6,
-        is_anonymous: 1
-      },
-      {
-        id: 'seed_2',
-        lat: parseFloat((lat + 0.0034).toFixed(6)),
-        lng: parseFloat((lng - 0.0018).toFixed(6)),
-        area_name: 'Unmonitored Bus Stop',
-        category: 'harassment',
-        severity: 5,
-        description: 'Multiple reports of verbal harassment near the unlit bus shelter.',
-        time_of_day: 'evening',
-        confirmations: 9,
-        is_anonymous: 1
-      },
-      {
-        id: 'seed_3',
-        lat: parseFloat((lat - 0.0016).toFixed(6)),
-        lng: parseFloat((lng + 0.0026).toFixed(6)),
-        area_name: 'Main Avenue & Police Booth',
-        category: 'safe_hub',
-        severity: 1,
-        description: 'Well-lit main road with 24/7 pharmacy, CCTV, and patrol presence.',
-        time_of_day: 'anytime',
-        confirmations: 14,
-        is_anonymous: 1
-      }
-    ];
-  }
-
   function loadLocalReports() {
     var saved = (SafeHer.storage && SafeHer.storage.get) ? SafeHer.storage.get('safety_reports') : null;
-    if (Array.isArray(saved) && saved.length > 0) return saved;
-    var seeds = getDefaultSeedReports(currentLat, currentLng);
-    if (SafeHer.storage && SafeHer.storage.set) SafeHer.storage.set('safety_reports', seeds);
-    return seeds;
+    if (!Array.isArray(saved)) return [];
+    // Purge legacy hardcoded demo seed records if present
+    return saved.filter(function(r) {
+      return r && String(r.id || '').indexOf('seed_') !== 0;
+    });
   }
 
   function saveLocalReports(list) {
     if (SafeHer.storage && SafeHer.storage.set) {
       SafeHer.storage.set('safety_reports', list);
     }
+  }
+
+  // ─── Real OpenStreetMap Safe Havens Query (Overpass API) ───
+  function fetchSafeHavens(lat, lng, radiusM, callback) {
+    var cacheKey = 'osm_havens_' + lat.toFixed(2) + '_' + lng.toFixed(2);
+    try {
+      var cached = sessionStorage.getItem(cacheKey);
+      if (cached) {
+        var parsed = JSON.parse(cached);
+        if (parsed && parsed.ts && (Date.now() - parsed.ts < 600000)) {
+          safeHavensCache = parsed.items || [];
+          renderHavensOnMap();
+          updateTelemetry();
+          if (callback) callback(safeHavensCache);
+          return;
+        }
+      }
+    } catch(e) {}
+
+    var q = '[out:json][timeout:12];(' +
+      'node["amenity"~"police|hospital|clinic|pharmacy|fuel"](around:' + (radiusM || 2500) + ',' + lat + ',' + lng + ');' +
+      'way["amenity"~"police|hospital"](around:' + (radiusM || 2500) + ',' + lat + ',' + lng + ');' +
+      ');out center 45;';
+
+    function tryEndpoint(idx) {
+      if (idx >= OVERPASS_ENDPOINTS.length) {
+        if (callback) callback(safeHavensCache);
+        return;
+      }
+      var ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+      var tId = ctrl ? setTimeout(function() { ctrl.abort(); }, 7000) : null;
+
+      fetch(OVERPASS_ENDPOINTS[idx], {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+        body: 'data=' + encodeURIComponent(q),
+        signal: ctrl ? ctrl.signal : undefined
+      })
+      .then(function(res) {
+        if (tId) clearTimeout(tId);
+        if (!res.ok) throw new Error('HTTP ' + res.status);
+        return res.json();
+      })
+      .then(function(json) {
+        var els = (json && json.elements) || [];
+        var items = [];
+        els.forEach(function(el) {
+          var elat = el.lat || (el.center && el.center.lat);
+          var elng = el.lon || (el.center && el.center.lon);
+          if (!elat || !elng) return;
+          var tags = el.tags || {};
+          var am = tags.amenity || 'police';
+          items.push({
+            id: el.id,
+            lat: elat,
+            lng: elng,
+            amenity: am,
+            name: tags.name || ((HAVEN_META[am] && HAVEN_META[am].label) || 'Safe Haven'),
+            opening_hours: tags.opening_hours || ''
+          });
+        });
+        safeHavensCache = items;
+        try {
+          sessionStorage.setItem(cacheKey, JSON.stringify({ ts: Date.now(), items: items }));
+        } catch(e) {}
+        renderHavensOnMap();
+        updateTelemetry();
+        if (callback) callback(items);
+      })
+      .catch(function() {
+        if (tId) clearTimeout(tId);
+        tryEndpoint(idx + 1);
+      });
+    }
+
+    tryEndpoint(0);
   }
 
   function fetchReports(callback) {
@@ -106,6 +162,7 @@ SafeHer.safeRoutes = (function() {
       reportsCache = localList;
       renderHazardsOnMap();
       renderReportsList();
+      updateTelemetry();
       if (callback) callback(reportsCache);
       return;
     }
@@ -113,8 +170,7 @@ SafeHer.safeRoutes = (function() {
     fetch(base + '/api/safety-reports?lat=' + encodeURIComponent(currentLat) + '&lng=' + encodeURIComponent(currentLng) + '&radius_km=25')
       .then(function(r) { return r.json(); })
       .then(function(json) {
-        if (json && json.ok && Array.isArray(json.data) && json.data.length > 0) {
-          // Merge remote reports with any unsynced local reports
+        if (json && json.ok && Array.isArray(json.data)) {
           var remoteIds = {};
           json.data.forEach(function(item) { remoteIds[String(item.id)] = true; });
           var merged = json.data.slice();
@@ -129,14 +185,55 @@ SafeHer.safeRoutes = (function() {
         }
         renderHazardsOnMap();
         renderReportsList();
+        updateTelemetry();
         if (callback) callback(reportsCache);
       })
       .catch(function() {
         reportsCache = localList;
         renderHazardsOnMap();
         renderReportsList();
+        updateTelemetry();
         if (callback) callback(reportsCache);
       });
+  }
+
+  function computeAreaScore() {
+    var nearbyHazards = 0;
+    var nearbySafe = 0;
+    reportsCache.forEach(function(r) {
+      var d = haversineMeters(currentLat, currentLng, r.lat, r.lng);
+      if (d <= 2500) {
+        if (r.category === 'safe_hub') nearbySafe++;
+        else nearbyHazards += Math.max(1, (r.severity || 3) - 1);
+      }
+    });
+    var havenBonus = Math.min(20, safeHavensCache.length * 1.5);
+    var baseScore = 76 + havenBonus + (nearbySafe * 4) - (nearbyHazards * 6) - (timeMode === 'night' ? 8 : 0);
+    return Math.max(20, Math.min(98, Math.round(baseScore)));
+  }
+
+  function updateTelemetry() {
+    var score = computeAreaScore();
+    var gradeEl = document.getElementById('sr-stat-grade');
+    var havensEl = document.getElementById('sr-stat-havens');
+    var repEl = document.getElementById('sr-stat-reports');
+    var homeBadge = document.getElementById('home-area-safety-badge');
+
+    var activeHazards = reportsCache.filter(function(r) { return r.category !== 'safe_hub'; }).length;
+
+    if (gradeEl) {
+      gradeEl.textContent = score + '/100';
+      gradeEl.style.color = score >= 75 ? '#059669' : (score >= 55 ? '#D97706' : '#DC2626');
+    }
+    if (havensEl) havensEl.textContent = String(safeHavensCache.length);
+    if (repEl) repEl.textContent = String(activeHazards);
+
+    if (homeBadge) {
+      var tierLabel = score >= 75 ? 'Safe' : (score >= 55 ? 'Moderate' : 'Caution');
+      homeBadge.textContent = score + '/100 • ' + tierLabel;
+      homeBadge.style.background = score >= 75 ? '#DCFCE7' : (score >= 55 ? '#FEF3C7' : '#FEE2E2');
+      homeBadge.style.color = score >= 75 ? '#166534' : (score >= 55 ? '#92400E' : '#991B1B');
+    }
   }
 
   function initMap() {
@@ -155,6 +252,7 @@ SafeHer.safeRoutes = (function() {
         maxZoom: 19
       }).addTo(mapInstance);
 
+      havenLayer = L.layerGroup().addTo(mapInstance);
       hazardLayer = L.layerGroup().addTo(mapInstance);
       routeLayer = L.layerGroup().addTo(mapInstance);
 
@@ -170,13 +268,10 @@ SafeHer.safeRoutes = (function() {
         pickedLat = ev.latlng.lat;
         pickedLng = ev.latlng.lng;
         updatePickedPin();
-        var coordText = document.getElementById('sr-picked-coords');
-        if (coordText) {
-          coordText.textContent = 'Pinned: ' + pickedLat.toFixed(5) + ', ' + pickedLng.toFixed(5);
-        }
+        reverseGeocodeSpot(pickedLat, pickedLng);
         if (selectedMode !== 'report') {
           switchTab('report');
-          SafeHer.toast('Location pinned! Choose hazard details below to report.');
+          SafeHer.toast('Pinned spot on map. Review street & submit report.');
         }
       });
     } else {
@@ -186,6 +281,27 @@ SafeHer.safeRoutes = (function() {
     }
   }
 
+  function reverseGeocodeSpot(lat, lng) {
+    var coordText = document.getElementById('sr-picked-coords');
+    var areaInput = document.getElementById('sr-report-area');
+    if (coordText) {
+      coordText.textContent = 'Resolving street at ' + lat.toFixed(5) + ', ' + lng.toFixed(5) + '...';
+    }
+    fetch('https://nominatim.openstreetmap.org/reverse?format=json&lat=' + lat + '&lon=' + lng + '&zoom=17')
+      .then(function(r) { return r.json(); })
+      .then(function(data) {
+        var addr = (data && data.address) || {};
+        var street = addr.road || addr.pedestrian || addr.suburb || addr.neighbourhood || '';
+        var area = addr.suburb || addr.city_district || addr.town || addr.city || '';
+        var label = [street, area].filter(Boolean).join(', ') || (data && data.display_name ? data.display_name.split(',').slice(0, 2).join(', ') : '');
+        if (areaInput && label) areaInput.value = label;
+        if (coordText) coordText.textContent = (label ? (label + ' • ') : '') + lat.toFixed(5) + ', ' + lng.toFixed(5);
+      })
+      .catch(function() {
+        if (coordText) coordText.textContent = 'Pinned: ' + lat.toFixed(5) + ', ' + lng.toFixed(5);
+      });
+  }
+
   function updatePickedPin() {
     if (!mapInstance || pickedLat === null || pickedLng === null) return;
     if (pickPinMarker) {
@@ -193,18 +309,40 @@ SafeHer.safeRoutes = (function() {
     } else {
       pickPinMarker = L.marker([pickedLat, pickedLng]).addTo(mapInstance);
     }
-    pickPinMarker.bindPopup('<b>Selected Report Spot</b>').openPopup();
+    pickPinMarker.bindPopup('<b>Selected Location</b>').openPopup();
   }
 
   function useCurrentLocationForReport() {
     pickedLat = currentLat;
     pickedLng = currentLng;
     updatePickedPin();
-    var coordText = document.getElementById('sr-picked-coords');
-    if (coordText) {
-      coordText.textContent = 'Using current GPS: ' + pickedLat.toFixed(5) + ', ' + pickedLng.toFixed(5);
-    }
+    reverseGeocodeSpot(pickedLat, pickedLng);
     if (mapInstance) mapInstance.setView([pickedLat, pickedLng], 16);
+  }
+
+  function renderHavensOnMap() {
+    if (!havenLayer || typeof L === 'undefined') return;
+    havenLayer.clearLayers();
+
+    safeHavensCache.forEach(function(h) {
+      var meta = HAVEN_META[h.amenity] || HAVEN_META.police;
+      var marker = L.circleMarker([h.lat, h.lng], {
+        radius: 5.5,
+        color: '#FFFFFF',
+        weight: 1.5,
+        fillColor: meta.color,
+        fillOpacity: 0.9
+      }).addTo(havenLayer);
+
+      var dist = Math.round(haversineMeters(currentLat, currentLng, h.lat, h.lng));
+      marker.bindPopup(
+        '<div style="font-family:inherit;min-width:140px;">' +
+          '<div style="font-size:10px;font-weight:800;color:' + meta.color + ';">' + escapeHtml(meta.label.toUpperCase()) + '</div>' +
+          '<div style="font-size:12px;font-weight:700;color:#111827;margin-top:2px;">' + escapeHtml(h.name) + '</div>' +
+          '<div style="font-size:11px;color:#4B5563;margin-top:2px;">' + dist + 'm away' + (h.opening_hours ? (' • ' + escapeHtml(h.opening_hours)) : '') + '</div>' +
+        '</div>'
+      );
+    });
   }
 
   function renderHazardsOnMap() {
@@ -213,23 +351,24 @@ SafeHer.safeRoutes = (function() {
 
     reportsCache.forEach(function(rep) {
       var meta = CATEGORY_META[rep.category] || CATEGORY_META.harassment;
-      var radius = rep.category === 'safe_hub' ? 140 : (110 + (rep.severity || 3) * 25);
+      var radius = rep.category === 'safe_hub' ? 120 : (95 + (rep.severity || 3) * 24);
 
       var circle = L.circle([rep.lat, rep.lng], {
         radius: radius,
         color: meta.color,
         weight: 1.5,
         fillColor: meta.color,
-        fillOpacity: rep.category === 'safe_hub' ? 0.16 : 0.24
+        fillOpacity: rep.category === 'safe_hub' ? 0.16 : 0.25
       }).addTo(hazardLayer);
 
       var popupHtml =
-        '<div style="min-width:170px;font-family:inherit;">' +
-          '<div style="font-weight:700;color:' + meta.color + ';font-size:12px;margin-bottom:3px;">' + escapeHtml(meta.label) + '</div>' +
-          '<div style="font-weight:600;font-size:12px;color:#111827;">' + escapeHtml(rep.area_name || 'Reported Spot') + '</div>' +
+        '<div style="min-width:180px;font-family:inherit;">' +
+          '<div style="font-weight:700;color:' + meta.color + ';font-size:11px;margin-bottom:2px;">' + escapeHtml(meta.label) + '</div>' +
+          '<div style="font-weight:700;font-size:12px;color:#111827;">' + escapeHtml(rep.area_name || 'Reported Spot') + '</div>' +
           (rep.description ? '<div style="font-size:11px;color:#4B5563;margin:4px 0;">' + escapeHtml(rep.description) + '</div>' : '') +
           '<div style="font-size:10px;color:#6B7280;margin-bottom:6px;">Confirmations: <strong>' + (rep.confirmations || 1) + '</strong> • Severity: ' + (rep.severity || 3) + '/5</div>' +
-          '<button type="button" onclick="SafeHer.safeRoutes.confirmReport(\'' + escapeHtml(String(rep.id)) + '\')" style="width:100%;padding:5px 8px;border:none;border-radius:6px;background:#111827;color:#FFFFFF;font-size:11px;font-weight:600;cursor:pointer;">👍 Confirm Report (+1)</button>' +
+          '<button type="button" onclick="SafeHer.safeRoutes.confirmReport(\'' + escapeHtml(String(rep.id)) + '\')" style="width:100%;padding:5px 8px;border:none;border-radius:6px;background:#111827;color:#FFFFFF;font-size:11px;font-weight:600;cursor:pointer;margin-bottom:4px;">👍 Confirm Report (+1)</button>' +
+          '<button type="button" onclick="SafeHer.safeRoutes.escalateToFir(\'' + escapeHtml(String(rep.id)) + '\')" style="width:100%;padding:5px 8px;border:1px solid #9E1B32;border-radius:6px;background:#FFF0F3;color:#9E1B32;font-size:11px;font-weight:700;cursor:pointer;">📄 Draft Police / FIR Letter</button>' +
         '</div>';
 
       circle.bindPopup(popupHtml);
@@ -241,12 +380,16 @@ SafeHer.safeRoutes = (function() {
     if (!container) return;
 
     if (!reportsCache || reportsCache.length === 0) {
-      container.innerHTML = '<p style="font-size:12px;color:var(--text-gray);text-align:center;padding:12px 0;">No safety reports in this area yet.</p>';
+      container.innerHTML =
+        '<div style="background:#FFFFFF;border:1px dashed var(--border-color);border-radius:12px;padding:16px;text-align:center;">' +
+          '<p style="font-size:12px;font-weight:600;color:var(--text-dark);margin:0 0 4px;">No community incidents reported nearby yet</p>' +
+          '<p style="font-size:11px;color:var(--text-gray);margin:0;">Tap anywhere on the map above to report street harassment, dark alleys, or unsafe stops.</p>' +
+        '</div>';
       return;
     }
 
     var html = '';
-    var shown = reportsCache.slice(0, 12);
+    var shown = reportsCache.slice(0, 15);
     for (var i = 0; i < shown.length; i++) {
       var rep = shown[i];
       var meta = CATEGORY_META[rep.category] || CATEGORY_META.harassment;
@@ -263,13 +406,42 @@ SafeHer.safeRoutes = (function() {
             '<span style="font-size:10px;font-weight:600;background:#F3F4F6;color:#374151;padding:2px 7px;border-radius:10px;white-space:nowrap;">' + escapeHtml(distLabel) + '</span>' +
           '</div>' +
           (rep.description ? '<p style="font-size:12px;color:var(--text-gray);margin:5px 0 6px;line-height:1.4;">' + escapeHtml(rep.description) + '</p>' : '') +
-          '<div style="display:flex;align-items:center;justify-content:space-between;font-size:11px;color:#6B7280;margin-top:4px;">' +
+          '<div style="display:flex;align-items:center;justify-content:space-between;gap:6px;flex-wrap:wrap;font-size:11px;color:#6B7280;margin-top:6px;">' +
             '<span>Severity ' + (rep.severity || 3) + '/5 • ' + (rep.is_anonymous ? 'Anonymous' : 'Verified') + '</span>' +
-            '<button type="button" onclick="SafeHer.safeRoutes.confirmReport(\'' + escapeHtml(String(rep.id)) + '\')" style="background:#FFF0F3;color:var(--crimson);border:1px solid #F3C2CE;border-radius:8px;padding:3px 9px;font-size:11px;font-weight:700;cursor:pointer;">Confirm (' + (rep.confirmations || 1) + ')</button>' +
+            '<div style="display:flex;gap:6px;">' +
+              '<button type="button" onclick="SafeHer.safeRoutes.confirmReport(\'' + escapeHtml(String(rep.id)) + '\')" style="background:#F3F4F6;color:#111827;border:1px solid #D1D5DB;border-radius:8px;padding:3px 8px;font-size:11px;font-weight:700;cursor:pointer;">👍 ' + (rep.confirmations || 1) + '</button>' +
+              '<button type="button" onclick="SafeHer.safeRoutes.escalateToFir(\'' + escapeHtml(String(rep.id)) + '\')" style="background:#FFF0F3;color:var(--crimson);border:1px solid #F3C2CE;border-radius:8px;padding:3px 8px;font-size:11px;font-weight:700;cursor:pointer;">Draft FIR</button>' +
+            '</div>' +
           '</div>' +
         '</div>';
     }
     container.innerHTML = html;
+  }
+
+  function escalateToFir(reportId) {
+    var rep = null;
+    for (var i = 0; i < reportsCache.length; i++) {
+      if (String(reportsCache[i].id) === String(reportId)) {
+        rep = reportsCache[i];
+        break;
+      }
+    }
+    if (!rep) return;
+
+    var meta = CATEGORY_META[rep.category] || CATEGORY_META.harassment;
+    SafeHer.router.go('complaint-letter');
+    setTimeout(function() {
+      var typeEl = document.getElementById('complaint-incident-type');
+      var placeEl = document.getElementById('complaint-place');
+      var descEl = document.getElementById('complaint-description');
+      if (typeEl) typeEl.value = meta.complaintType || 'street';
+      if (placeEl) placeEl.value = (rep.area_name || 'Location') + ' (GPS: ' + Number(rep.lat).toFixed(5) + ', ' + Number(rep.lng).toFixed(5) + ')';
+      if (descEl) descEl.value = (rep.description || meta.label + ' incident reported via SafeHer community safety network.');
+      if (SafeHer.helpRights && SafeHer.helpRights.updateComplaintPreview) {
+        SafeHer.helpRights.updateComplaintPreview();
+      }
+      SafeHer.toast('Pre-filled official complaint letter from report!');
+    }, 120);
   }
 
   function submitReport() {
@@ -288,7 +460,7 @@ SafeHer.safeRoutes = (function() {
     var isAnon = anonEl ? !!anonEl.checked : true;
 
     if (!areaName) {
-      SafeHer.toast('Please enter a landmark or street name');
+      SafeHer.toast('Tap the map or enter a street / landmark name');
       return;
     }
 
@@ -301,7 +473,7 @@ SafeHer.safeRoutes = (function() {
       severity: severity || 3,
       description: desc,
       is_anonymous: isAnon ? 1 : 0,
-      time_of_day: (new Date().getHours() >= 19 || new Date().getHours() <= 5) ? 'night' : 'day',
+      time_of_day: timeMode,
       confirmations: 1
     };
 
@@ -349,61 +521,121 @@ SafeHer.safeRoutes = (function() {
     pickedLng = null;
     renderHazardsOnMap();
     renderReportsList();
-    SafeHer.toast('Safety report submitted! Safe Route engine updated.');
+    updateTelemetry();
+    if (lastDestination) {
+      queryRealOsrmRoutes(lastDestination.lat, lastDestination.lng, lastDestination.name);
+    }
+    SafeHer.toast('Incident logged & Safe Route engine updated!');
   }
 
   function confirmReport(reportId) {
-    var target = null;
     for (var i = 0; i < reportsCache.length; i++) {
       if (String(reportsCache[i].id) === String(reportId)) {
         reportsCache[i].confirmations = (reportsCache[i].confirmations || 1) + 1;
-        target = reportsCache[i];
         break;
       }
     }
     saveLocalReports(reportsCache);
     renderHazardsOnMap();
     renderReportsList();
-    SafeHer.toast('Report confirmed! Route safety weights updated.');
+    updateTelemetry();
+    if (lastDestination) {
+      queryRealOsrmRoutes(lastDestination.lat, lastDestination.lng, lastDestination.name);
+    }
+    SafeHer.toast('Report confirmed (+1). Safety weights updated.');
 
     var base = getBaseUrl();
     if (base && navigator.onLine && /^\d+$/.test(String(reportId))) {
       fetch(base + '/api/safety-reports/' + reportId + '/confirm', { method: 'POST' }).catch(function() {});
     }
-    if (target && mapInstance) mapInstance.closePopup();
+    if (mapInstance) mapInstance.closePopup();
   }
 
-  // ─── Safe Route Calculation & Scoring ─────────────────────
-  function scoreRouteLocally(points) {
-    var hour = new Date().getHours();
-    var isNight = (hour >= 19 || hour <= 5);
-    var step = Math.max(1, Math.floor(points.length / 50));
-    var penalty = 0;
-    var bonus = 0;
-    var hits = [];
+  // ─── Real Multi-Factor Route Scoring ──────────────────────
+  function extractRoadStats(osrmRoute, profile) {
+    var legs = osrmRoute.legs || [];
+    var roadNames = [];
+    var narrowSteps = 0;
+    var totalSteps = 0;
 
-    reportsCache.forEach(function(rep) {
-      var minDist = Infinity;
-      for (var i = 0; i < points.length; i += step) {
-        var d = haversineMeters(points[i][0], points[i][1], rep.lat, rep.lng);
-        if (d < minDist) minDist = d;
-      }
-      if (minDist <= 300) {
-        var weight = Math.min(2.5, 1 + ((rep.confirmations || 1) - 1) * 0.25);
-        var prox = minDist <= 150 ? 1 : 0.55;
-        if (rep.category === 'safe_hub') {
-          bonus += 6 * prox;
-        } else {
-          var nightMult = (isNight && (rep.category === 'poor_lighting' || rep.category === 'isolated' || rep.category === 'harassment')) ? 1.25 : 1;
-          penalty += (rep.severity || 3) * 5 * weight * prox * nightMult;
-          hits.push(rep.area_name || rep.category);
+    legs.forEach(function(leg) {
+      (leg.steps || []).forEach(function(st) {
+        totalSteps++;
+        var name = (st.name || '').trim();
+        if (name && roadNames.indexOf(name) === -1 && roadNames.length < 3) {
+          roadNames.push(name);
+        }
+        var mode = (st.mode || '').toLowerCase();
+        var ref = (st.ref || '').trim();
+        // Foot shortcuts without street names/refs or service paths carry higher night isolation risk
+        if (profile === 'foot' && (!name || /alley|path|footway|lane/i.test(name) || mode === 'walking' && !ref)) {
+          if (!name) narrowSteps++;
+        }
+      });
+    });
+
+    var viaText = roadNames.length > 0 ? ('via ' + roadNames.join(' → ')) : (profile === 'driving' ? 'Main Arterial Road' : 'Pedestrian Path');
+    var narrowRatio = totalSteps > 0 ? (narrowSteps / totalSteps) : 0;
+    return { viaText: viaText, narrowRatio: narrowRatio, isMainRoad: profile === 'driving' };
+  }
+
+  function scoreRealRoute(rt) {
+    var isNight = (timeMode === 'night');
+    var pts = rt.points || [];
+    var step = Math.max(1, Math.floor(pts.length / 60));
+
+    // 1. Real OpenStreetMap Safe Havens within 300m of this route
+    var nearbyHavens = [];
+    var seenHavenIds = {};
+    safeHavensCache.forEach(function(h) {
+      if (seenHavenIds[h.id]) return;
+      for (var i = 0; i < pts.length; i += step) {
+        if (haversineMeters(pts[i][0], pts[i][1], h.lat, h.lng) <= 300) {
+          seenHavenIds[h.id] = true;
+          nearbyHavens.push(h);
+          break;
         }
       }
     });
 
-    var score = Math.max(15, Math.min(98, Math.round(92 - penalty + bonus)));
-    var tier = score >= 75 ? 'Safe' : (score >= 50 ? 'Moderate' : 'Caution');
-    return { score: score, tier: tier, hits: hits };
+    // 2. Real Community Harassment & Hazard Reports within 250m of this route
+    var hazardHits = [];
+    var hazardPenalty = 0;
+    var safeHubBonus = 0;
+    reportsCache.forEach(function(rep) {
+      var minDist = Infinity;
+      for (var i = 0; i < pts.length; i += step) {
+        var d = haversineMeters(pts[i][0], pts[i][1], rep.lat, rep.lng);
+        if (d < minDist) minDist = d;
+      }
+      if (minDist <= 280) {
+        var weight = Math.min(2.5, 1 + ((rep.confirmations || 1) - 1) * 0.25);
+        var prox = minDist <= 140 ? 1.0 : 0.55;
+        if (rep.category === 'safe_hub') {
+          safeHubBonus += 6 * prox;
+        } else {
+          var nightMult = (isNight && (rep.category === 'poor_lighting' || rep.category === 'isolated' || rep.category === 'harassment')) ? 1.35 : 1.0;
+          hazardPenalty += (rep.severity || 3) * 6 * weight * prox * nightMult;
+          hazardHits.push(rep.area_name || rep.category);
+        }
+      }
+    });
+
+    // 3. Road Infrastructure & Lighting Score
+    var havenBonus = Math.min(22, nearbyHavens.length * 4);
+    var roadLightingScore = rt.isMainRoad ? (isNight ? 14 : 8) : (isNight ? -Math.round(8 + rt.narrowRatio * 14) : -Math.round(rt.narrowRatio * 6));
+
+    var rawScore = Math.max(18, Math.min(98, Math.round(70 + havenBonus + safeHubBonus + roadLightingScore - hazardPenalty)));
+    var tier = rawScore >= 75 ? 'Safe' : (rawScore >= 52 ? 'Moderate' : 'Caution');
+
+    return {
+      score: rawScore,
+      tier: tier,
+      havensCount: nearbyHavens.length,
+      hazardsCount: hazardHits.length,
+      hazardHits: hazardHits,
+      lightingLabel: rt.isMainRoad ? 'Well-lit main arterial road' : (rt.narrowRatio > 0.35 ? 'Includes narrow/unlit lanes' : 'Mixed residential streets')
+    };
   }
 
   function findSafeRoutes() {
@@ -412,136 +644,129 @@ SafeHer.safeRoutes = (function() {
     var resultsEl = document.getElementById('sr-routes-results');
 
     if (!query) {
-      SafeHer.toast('Enter a destination (e.g., MG Road, Metro Station)');
+      SafeHer.toast('Enter a destination street or landmark');
       return;
     }
 
     if (resultsEl) {
-      resultsEl.innerHTML = '<div style="font-size:12px;color:var(--text-gray);padding:10px;text-align:center;">Analyzing road lighting, harassment reports & safe hubs...</div>';
+      resultsEl.innerHTML = '<div style="font-size:12px;color:var(--text-gray);padding:14px;text-align:center;">Querying OSRM street networks &amp; OpenStreetMap safety infrastructure...</div>';
     }
 
-    var nomUrl = 'https://nominatim.openstreetmap.org/search?format=json&limit=1&q=' + encodeURIComponent(query);
+    var viewbox = (currentLng - 0.15) + ',' + (currentLat + 0.15) + ',' + (currentLng + 0.15) + ',' + (currentLat - 0.15);
+    var nomUrl = 'https://nominatim.openstreetmap.org/search?format=json&limit=1&viewbox=' + encodeURIComponent(viewbox) + '&q=' + encodeURIComponent(query);
+
     fetch(nomUrl)
       .then(function(r) { return r.json(); })
       .then(function(places) {
-        var destLat, destLng, destName;
-        if (places && places.length > 0) {
-          destLat = parseFloat(places[0].lat);
-          destLng = parseFloat(places[0].lon);
-          destName = places[0].display_name.split(',').slice(0, 2).join(', ');
-        } else {
-          // Demo offset fallback if destination isn't found
-          destLat = currentLat + 0.0085;
-          destLng = currentLng + 0.0072;
-          destName = query;
+        if (!places || places.length === 0) {
+          if (resultsEl) {
+            resultsEl.innerHTML = '<div style="background:#FFF5F5;border:1px solid #FECACA;border-radius:10px;padding:12px;font-size:12px;color:#991B1B;">Could not find "' + escapeHtml(query) + '" on OpenStreetMap. Try including your city name (e.g., "Indiranagar, Bengaluru").</div>';
+          }
+          return;
         }
-        queryOsrmRoutes(destLat, destLng, destName);
+        var destLat = parseFloat(places[0].lat);
+        var destLng = parseFloat(places[0].lon);
+        var destName = places[0].display_name.split(',').slice(0, 2).join(', ');
+        lastDestination = { lat: destLat, lng: destLng, name: destName };
+
+        // Refresh Overpass safe havens along the midpoint so route scoring has live OSM data
+        var midLat = (currentLat + destLat) / 2;
+        var midLng = (currentLng + destLng) / 2;
+        var spanM = Math.min(5000, Math.max(2000, Math.round(haversineMeters(currentLat, currentLng, destLat, destLng) * 0.7)));
+        fetchSafeHavens(midLat, midLng, spanM, function() {
+          queryRealOsrmRoutes(destLat, destLng, destName);
+        });
       })
       .catch(function() {
-        queryOsrmRoutes(currentLat + 0.0085, currentLng + 0.0072, query);
+        if (resultsEl) {
+          resultsEl.innerHTML = '<div style="background:#FFF5F5;border:1px solid #FECACA;border-radius:10px;padding:12px;font-size:12px;color:#991B1B;">Unable to reach OpenStreetMap geocoding service right now. Check internet connection.</div>';
+        }
       });
   }
 
-  function queryOsrmRoutes(destLat, destLng, destName) {
-    var osrmUrl = 'https://router.project-osrm.org/route/v1/foot/' +
+  function queryRealOsrmRoutes(destLat, destLng, destName) {
+    var footUrl = 'https://router.project-osrm.org/route/v1/foot/' +
       currentLng + ',' + currentLat + ';' + destLng + ',' + destLat +
-      '?alternatives=true&overview=full&geometries=geojson';
+      '?alternatives=true&steps=true&overview=full&geometries=geojson';
 
-    fetch(osrmUrl)
-      .then(function(r) { return r.json(); })
-      .then(function(data) {
-        var candidates = [];
-        if (data && data.routes && data.routes.length > 0) {
-          data.routes.forEach(function(rt, idx) {
-            var pts = (rt.geometry && rt.geometry.coordinates || []).map(function(c) { return [c[1], c[0]]; });
-            candidates.push({
-              id: idx,
-              points: pts,
-              distance_m: rt.distance || 0,
-              duration_s: rt.duration || 0
-            });
-          });
-        }
+    var roadUrl = 'https://router.project-osrm.org/route/v1/driving/' +
+      currentLng + ',' + currentLat + ';' + destLng + ',' + destLat +
+      '?alternatives=true&steps=true&overview=full&geometries=geojson';
 
-        // If OSRM returned only 1 route, synthesize an alternate safer detour path for clear comparison
-        if (candidates.length === 1) {
-          var basePts = candidates[0].points;
-          var altPts = basePts.map(function(pt, idx) {
-            if (idx === 0 || idx === basePts.length - 1) return pt;
-            var factor = Math.sin((idx / basePts.length) * Math.PI);
-            return [pt[0] - 0.0018 * factor, pt[1] + 0.0018 * factor];
-          });
+    Promise.all([
+      fetch(footUrl).then(function(r) { return r.json(); }).catch(function() { return null; }),
+      fetch(roadUrl).then(function(r) { return r.json(); }).catch(function() { return null; })
+    ]).then(function(responses) {
+      var candidates = [];
+      var seenSignatures = {};
+
+      function addRoutesFromOsrm(res, profile) {
+        if (!res || !res.routes) return;
+        res.routes.forEach(function(rt) {
+          var pts = (rt.geometry && rt.geometry.coordinates || []).map(function(c) { return [c[1], c[0]]; });
+          if (pts.length < 2) return;
+          // Deduplicate nearly identical routes by mid-point + distance bucket
+          var mid = pts[Math.floor(pts.length / 2)];
+          var sig = Math.round(rt.distance / 80) + '_' + mid[0].toFixed(3) + '_' + mid[1].toFixed(3);
+          if (seenSignatures[sig]) return;
+          seenSignatures[sig] = true;
+
+          var stats = extractRoadStats(rt, profile);
+          // Walking time on main roads at 5 km/h (1.39 m/s) if profile is driving so ETA is honest for pedestrians
+          var walkDuration = profile === 'driving' ? Math.round(rt.distance / 1.35) : rt.duration;
           candidates.push({
-            id: 1,
-            points: altPts,
-            distance_m: Math.round(candidates[0].distance_m * 1.12),
-            duration_s: Math.round(candidates[0].duration_s * 1.14)
+            profile: profile,
+            points: pts,
+            distance_m: rt.distance || 0,
+            duration_s: walkDuration,
+            viaText: stats.viaText,
+            narrowRatio: stats.narrowRatio,
+            isMainRoad: stats.isMainRoad
           });
-        }
+        });
+      }
 
-        if (candidates.length === 0) {
-          candidates = [
-            {
-              id: 0,
-              points: [[currentLat, currentLng], [(currentLat + destLat) / 2 + 0.0015, (currentLng + destLng) / 2 - 0.0015], [destLat, destLng]],
-              distance_m: Math.round(haversineMeters(currentLat, currentLng, destLat, destLng)),
-              duration_s: 720
-            },
-            {
-              id: 1,
-              points: [[currentLat, currentLng], [(currentLat + destLat) / 2 - 0.0016, (currentLng + destLng) / 2 + 0.0018], [destLat, destLng]],
-              distance_m: Math.round(haversineMeters(currentLat, currentLng, destLat, destLng) * 1.15),
-              duration_s: 840
-            }
-          ];
-        }
+      addRoutesFromOsrm(responses[1], 'driving'); // Main lit arterial roads
+      addRoutesFromOsrm(responses[0], 'foot');    // Shortest pedestrian paths
 
-        renderScoredRoutes(candidates, destLat, destLng, destName);
-      })
-      .catch(function() {
-        var fallback = [
-          {
-            id: 0,
-            points: [[currentLat, currentLng], [(currentLat + destLat) / 2 - 0.0016, (currentLng + destLng) / 2 + 0.0018], [destLat, destLng]],
-            distance_m: Math.round(haversineMeters(currentLat, currentLng, destLat, destLng) * 1.12),
-            duration_s: 780
-          },
-          {
-            id: 1,
-            points: [[currentLat, currentLng], [(currentLat + destLat) / 2 + 0.0018, (currentLng + destLng) / 2 - 0.0014], [destLat, destLng]],
-            distance_m: Math.round(haversineMeters(currentLat, currentLng, destLat, destLng)),
-            duration_s: 680
-          }
-        ];
-        renderScoredRoutes(fallback, destLat, destLng, destName);
-      });
+      if (candidates.length === 0) {
+        var el = document.getElementById('sr-routes-results');
+        if (el) el.innerHTML = '<div style="padding:12px;font-size:12px;color:#991B1B;background:#FFF5F5;border-radius:10px;">No road route found between these coordinates via OSRM.</div>';
+        return;
+      }
+
+      renderScoredRoutes(candidates.slice(0, 3), destLat, destLng, destName);
+    });
   }
 
   function renderScoredRoutes(candidates, destLat, destLng, destName) {
     lastRoutes = candidates.map(function(rt, idx) {
-      var res = scoreRouteLocally(rt.points);
+      var analysis = scoreRealRoute(rt);
       return {
         index: idx,
         points: rt.points,
         distance_m: rt.distance_m,
         duration_s: rt.duration_s,
-        score: res.score,
-        tier: res.tier,
-        hits: res.hits,
+        viaText: rt.viaText,
+        isMainRoad: rt.isMainRoad,
+        score: analysis.score,
+        tier: analysis.tier,
+        havensCount: analysis.havensCount,
+        hazardsCount: analysis.hazardsCount,
+        hazardHits: analysis.hazardHits,
+        lightingLabel: analysis.lightingLabel,
         destLat: destLat,
         destLng: destLng,
         destName: destName
       };
     });
 
-    // Sort highest safety score first
     lastRoutes.sort(function(a, b) { return b.score - a.score; });
 
     if (routeLayer && typeof L !== 'undefined') {
       routeLayer.clearLayers();
       var allLatLngs = [];
 
-      // Draw riskier routes first (dashed), safest route on top (bright green)
       for (var i = lastRoutes.length - 1; i >= 0; i--) {
         var r = lastRoutes[i];
         var isSafest = (i === 0);
@@ -549,16 +774,16 @@ SafeHer.safeRoutes = (function() {
         var line = L.polyline(r.points, {
           color: color,
           weight: isSafest ? 6 : 4,
-          opacity: isSafest ? 0.95 : 0.7,
+          opacity: isSafest ? 0.95 : 0.72,
           dashArray: isSafest ? null : '8, 8'
         }).addTo(routeLayer);
-        line.bindPopup((isSafest ? '🛡️ Recommended Safest Route' : '⚠️ Alternate Route') + ' • Score: ' + r.score + '/100');
+        line.bindPopup((isSafest ? '🛡️ Recommended Safest Route' : '⚠️ Alternate Route') + '<br><b>' + escapeHtml(r.viaText) + '</b><br>Score: ' + r.score + '/100');
         allLatLngs = allLatLngs.concat(r.points);
       }
 
       L.marker([destLat, destLng]).addTo(routeLayer).bindPopup('<b>Destination:</b> ' + escapeHtml(destName));
       if (allLatLngs.length > 0 && mapInstance) {
-        mapInstance.fitBounds(L.latLngBounds(allLatLngs), { padding: [30, 30] });
+        mapInstance.fitBounds(L.latLngBounds(allLatLngs), { padding: [28, 28] });
       }
     }
 
@@ -568,30 +793,52 @@ SafeHer.safeRoutes = (function() {
     var html = '';
     lastRoutes.forEach(function(r, idx) {
       var isSafest = (idx === 0);
-      var badgeBg = isSafest ? '#DCFCE7' : '#FEF3C7';
-      var badgeColor = isSafest ? '#166534' : '#92400E';
+      var badgeBg = r.score >= 75 ? '#DCFCE7' : (r.score >= 52 ? '#FEF3C7' : '#FEE2E2');
+      var badgeColor = r.score >= 75 ? '#166534' : (r.score >= 52 ? '#92400E' : '#991B1B');
       var km = (r.distance_m / 1000).toFixed(2);
       var mins = Math.max(1, Math.round(r.duration_s / 60));
-      var gmapsUrl = 'https://www.google.com/maps/dir/?api=1&origin=' + currentLat + ',' + currentLng + '&destination=' + destLat + ',' + destLng + '&travelmode=walking';
+      var gmapsUrl = 'https://www.google.com/maps/dir/?api=1&origin=' + currentLat + ',' + currentLng + '&destination=' + destLat + ',' + destLng + '&travelmode=' + (r.isMainRoad ? 'driving' : 'walking');
 
       html +=
         '<div style="background:#FFFFFF;border:1.5px solid ' + (isSafest ? '#86EFAC' : '#E5E7EB') + ';border-radius:12px;padding:12px;margin-bottom:10px;">' +
-          '<div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;">' +
-            '<span style="font-size:13px;font-weight:800;color:#111827;">' + (isSafest ? '🛡️ Safest Recommended Route' : '⚡ Alternate / Shortest Route') + '</span>' +
-            '<span style="background:' + badgeBg + ';color:' + badgeColor + ';font-size:11px;font-weight:800;padding:3px 9px;border-radius:12px;">Safety ' + r.score + '/100</span>' +
+          '<div style="display:flex;justify-content:space-between;align-items:flex-start;gap:8px;margin-bottom:4px;">' +
+            '<div>' +
+              '<div style="font-size:13px;font-weight:800;color:#111827;">' + (isSafest ? '🛡️ Safest Recommended' : '⚠️ Alternate Path') + ' (' + km + ' km • ~' + mins + 'm)</div>' +
+              '<div style="font-size:11px;font-weight:600;color:#4B5563;margin-top:2px;">' + escapeHtml(r.viaText) + '</div>' +
+            '</div>' +
+            '<span style="background:' + badgeBg + ';color:' + badgeColor + ';font-size:11px;font-weight:800;padding:3px 9px;border-radius:12px;white-space:nowrap;">' + r.score + '/100</span>' +
           '</div>' +
-          '<div style="font-size:12px;color:#4B5563;margin-bottom:6px;">' +
-            '🚶 ' + km + ' km • ~' + mins + ' mins • ' +
-            (r.hits.length > 0 ? ('Passes ' + r.hits.length + ' flagged area(s): ' + escapeHtml(r.hits.slice(0, 2).join(', '))) : 'Clear of reported harassment hotspots') +
+          '<div style="display:flex;flex-direction:column;gap:3px;font-size:11px;color:#374151;background:#F9FAFB;border-radius:8px;padding:8px;margin:8px 0;">' +
+            '<div>💡 <strong>Road &amp; Lighting:</strong> ' + escapeHtml(r.lightingLabel) + '</div>' +
+            '<div>🛡️ <strong>OSM Safe Havens:</strong> ' + r.havensCount + ' police/hospitals/24h shops along route</div>' +
+            '<div>⚠️ <strong>Community Incidents:</strong> ' + (r.hazardsCount > 0 ? (r.hazardsCount + ' flagged (' + escapeHtml(r.hazardHits.slice(0, 2).join(', ')) + ')') : '0 harassment alerts nearby') + '</div>' +
           '</div>' +
-          (isSafest ? '<div style="display:flex;gap:8px;margin-top:8px;">' +
-            '<a href="' + escapeHtml(gmapsUrl) + '" target="_blank" rel="noopener noreferrer" class="btn btn-primary" style="flex:1;height:34px;min-height:34px;font-size:12px;text-decoration:none;background:#16A34A;border-color:#16A34A;">Navigate Safest</a>' +
-            '<button type="button" onclick="SafeHer.safeRoutes.launchEscortOnRoute()" class="btn btn-outline" style="flex:1;height:34px;min-height:34px;font-size:12px;">Track with Escort</button>' +
+          (isSafest ? '<div style="display:flex;gap:8px;">' +
+            '<a href="' + escapeHtml(gmapsUrl) + '" target="_blank" rel="noopener noreferrer" class="btn btn-primary" style="flex:1;height:34px;min-height:34px;font-size:12px;text-decoration:none;background:#16A34A;border-color:#16A34A;">Start Navigation</a>' +
+            '<button type="button" onclick="SafeHer.safeRoutes.launchEscortOnRoute()" class="btn btn-outline" style="flex:1;height:34px;min-height:34px;font-size:12px;">Track Escort</button>' +
           '</div>' : '') +
         '</div>';
     });
 
     resultsEl.innerHTML = html;
+  }
+
+  function setTimeMode(mode) {
+    timeMode = (mode === 'day') ? 'day' : 'night';
+    var dayBtn = document.getElementById('sr-time-day');
+    var nightBtn = document.getElementById('sr-time-night');
+    if (dayBtn) {
+      dayBtn.style.background = timeMode === 'day' ? '#FFFFFF' : 'transparent';
+      dayBtn.style.color = timeMode === 'day' ? '#111827' : '#4B5563';
+    }
+    if (nightBtn) {
+      nightBtn.style.background = timeMode === 'night' ? '#111827' : 'transparent';
+      nightBtn.style.color = timeMode === 'night' ? '#FFFFFF' : '#4B5563';
+    }
+    updateTelemetry();
+    if (lastRoutes.length > 0 && lastDestination) {
+      queryRealOsrmRoutes(lastDestination.lat, lastDestination.lng, lastDestination.name);
+    }
   }
 
   function launchEscortOnRoute() {
@@ -600,7 +847,7 @@ SafeHer.safeRoutes = (function() {
     } else {
       SafeHer.router.go('escort');
     }
-    SafeHer.toast('Opening Walk Escort Mode for your selected route');
+    SafeHer.toast('Opening Walk Escort Mode');
   }
 
   function switchTab(mode) {
@@ -628,6 +875,17 @@ SafeHer.safeRoutes = (function() {
     SafeHer.router.go('safe-routes');
   }
 
+  function refreshHomeBadge() {
+    var cached = SafeHer.getLastLocation ? SafeHer.getLastLocation() : null;
+    if (cached) {
+      currentLat = cached.lat;
+      currentLng = cached.lng;
+    }
+    reportsCache = loadLocalReports();
+    fetchSafeHavens(currentLat, currentLng, 2000);
+    fetchReports();
+  }
+
   function onShow() {
     var cached = SafeHer.getLastLocation ? SafeHer.getLastLocation() : null;
     if (cached) {
@@ -636,7 +894,9 @@ SafeHer.safeRoutes = (function() {
     }
     initMap();
     switchTab(selectedMode);
+    setTimeMode(timeMode);
     fetchReports();
+    fetchSafeHavens(currentLat, currentLng, 2500);
 
     if (navigator.geolocation) {
       navigator.geolocation.getCurrentPosition(function(pos) {
@@ -648,21 +908,25 @@ SafeHer.safeRoutes = (function() {
           if (userMarker) userMarker.setLatLng([currentLat, currentLng]);
         }
         fetchReports();
+        fetchSafeHavens(currentLat, currentLng, 2500);
       }, function() {}, { timeout: 5000, enableHighAccuracy: true });
     }
   }
 
   function init() {
     SafeHer.router.onShow('safe-routes', onShow);
+    SafeHer.router.onShow('home', refreshHomeBadge);
   }
 
   return {
     init: init,
     open: open,
     switchTab: switchTab,
+    setTimeMode: setTimeMode,
     findSafeRoutes: findSafeRoutes,
     submitReport: submitReport,
     confirmReport: confirmReport,
+    escalateToFir: escalateToFir,
     useCurrentLocationForReport: useCurrentLocationForReport,
     launchEscortOnRoute: launchEscortOnRoute
   };
