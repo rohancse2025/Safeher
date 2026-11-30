@@ -452,21 +452,22 @@
         </div>
       </div>
 
-      <!-- Area Safety Intelligence Card (Matches Safety Network UI) -->
+      <!-- Safe Route & Unsafe Zone Map Card -->
       <div style="margin: 0 0 16px 0; background: #FFFFFF; border: 1.5px solid #F3C2CE; border-radius: var(--radius-tile); padding: 12px 14px; box-shadow: 0 2px 6px rgba(158, 27, 50, 0.05);">
-        <div style="display: flex; align-items: center; justify-content: space-between; margin-bottom: 10px;">
+        <div style="display: flex; align-items: center; justify-content: space-between; margin-bottom: 4px;">
           <div style="display: flex; align-items: center; gap: 8px;">
-            <span class="material-symbols-rounded" style="color: var(--crimson); font-size: 19px;">explore</span>
-            <span style="font-size: 13px; font-weight: 700; color: var(--text-dark);">Street Safety &amp; Routing</span>
+            <span class="material-symbols-rounded" style="color: var(--crimson); font-size: 19px;">map</span>
+            <span style="font-size: 13px; font-weight: 700; color: var(--text-dark);">Safe Route &amp; Unsafe Zone Map</span>
           </div>
-          <span id="home-area-safety-badge" style="background: #F3F4F6; color: #374151; font-size: 10px; font-weight: 700; padding: 2px 8px; border-radius: 10px;">Live OSM</span>
+          <span id="home-area-safety-badge" style="background: #F3F4F6; color: #374151; font-size: 10px; font-weight: 700; padding: 2px 8px; border-radius: 10px;">Scanning...</span>
         </div>
+        <p style="font-size: 11px; color: var(--text-gray); margin: 0 0 10px;">Compare well-lit routes past police/hospitals &amp; flag unsafe spots</p>
         <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 8px;">
           <button type="button" onclick="SafeHer.safeRoutes ? SafeHer.safeRoutes.open('routes') : SafeHer.router.go('safe-routes')" class="btn btn-crimson" style="height: 36px; min-height: 36px; font-size: 12px; padding: 0 10px; border-radius: 10px;">
-            <span class="material-symbols-rounded" style="font-size: 16px;">alt_route</span>Safe Route
+            <span class="material-symbols-rounded" style="font-size: 16px;">alt_route</span>Find Safe Route
           </button>
           <button type="button" onclick="SafeHer.safeRoutes ? SafeHer.safeRoutes.open('report') : SafeHer.router.go('safe-routes')" class="btn btn-outline" style="height: 36px; min-height: 36px; font-size: 12px; padding: 0 10px; border-radius: 10px; border-color: var(--crimson); color: var(--crimson);">
-            <span class="material-symbols-rounded" style="font-size: 16px;">flag</span>Report Incident
+            <span class="material-symbols-rounded" style="font-size: 16px;">flag</span>Report Unsafe Spot
           </button>
         </div>
       </div>
@@ -917,6 +918,13 @@
             <button type="button" onclick="SafeHer.safeRoutes.useCurrentLocationForReport()" style="background:#EFF6FF;color:#1D4ED8;border:1px solid #BFDBFE;border-radius:8px;padding:4px 8px;font-size:11px;font-weight:700;cursor:pointer;">Use My GPS</button>
           </div>
           <p id="sr-picked-coords" style="font-size:11px;color:#6B7280;margin:0 0 10px;">Tap anywhere on the map above to auto-detect street address, or use GPS.</p>
+
+          <div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:10px;">
+            <button type="button" onclick="SafeHer.safeRoutes.quickCategory('harassment',5)" style="background:#FEE2E2;color:#991B1B;border:1px solid #FCA5A5;border-radius:14px;padding:4px 10px;font-size:11px;font-weight:700;cursor:pointer;">Harassment</button>
+            <button type="button" onclick="SafeHer.safeRoutes.quickCategory('poor_lighting',4)" style="background:#FEF3C7;color:#92400E;border:1px solid #FCD34D;border-radius:14px;padding:4px 10px;font-size:11px;font-weight:700;cursor:pointer;">Dark Street</button>
+            <button type="button" onclick="SafeHer.safeRoutes.quickCategory('stalking',5)" style="background:#FCEFF3;color:#9E1B32;border:1px solid #F3C2CE;border-radius:14px;padding:4px 10px;font-size:11px;font-weight:700;cursor:pointer;">Stalking</button>
+            <button type="button" onclick="SafeHer.safeRoutes.quickCategory('isolated',3)" style="background:#FFEDD5;color:#9A3412;border:1px solid #FDBA74;border-radius:14px;padding:4px 10px;font-size:11px;font-weight:700;cursor:pointer;">Deserted Area</button>
+          </div>
 
           <label for="sr-report-category" style="font-size:12px;font-weight:600;color:var(--text-dark);display:block;margin-bottom:4px;">Incident / Hazard Category</label>
           <select id="sr-report-category" class="form-input" style="margin-bottom:10px;font-size:13px;">
@@ -2243,9 +2251,6 @@
       <span class="topbar-title">Community Volunteers</span>
     </div>
     <div class="page-wrap volunteer-page-wrap">
-      <!-- Volunteer Application Wizard & Status Container -->
-      <div id="volunteer-app-container" style="margin-bottom:16px;"></div>
-
       <!-- Suspended Account Warning -->
       <div id="volunteer-suspended-box" style="display: none; background: #FFF5F5; border: 1px solid #FFCDD2; border-radius: 8px; padding: 12px 14px; margin-bottom: 14px;">
         <div style="display: flex; align-items: flex-start; gap: 10px;">
@@ -2259,56 +2264,8 @@
         </div>
       </div>
 
-      <!-- Volunteer Status and Badge Card -->
-      <div id="volunteer-badge-profile-card" class="volunteer-status-card" style="margin-bottom: 12px; padding: 14px;">
-        <div style="display: flex; align-items: center; justify-content: space-between; margin-bottom: 8px;">
-          <div style="display: flex; align-items: center; gap: 8px;">
-            <span id="volunteer-level-badge" style="display: inline-flex; align-items: center; gap: 4px; padding: 3px 10px; border-radius: 12px; font-size: 12px; font-weight: 700; background: #FCEFF3; color: var(--crimson); border: 1px solid var(--crimson);">
-              <span class="material-symbols-rounded" style="font-size: 14px;">shield</span>
-              <span id="volunteer-level-text">Provisional</span>
-            </span>
-            <span id="volunteer-status-pill" style="font-size: 11px; font-weight: 600; padding: 2px 8px; border-radius: 10px; background: #F0F0F0; color: #555;">
-              Status: Draft
-            </span>
-          </div>
-          <span id="volunteer-completed-responses" style="font-size: 12px; font-weight: 600; color: var(--text-dark);">
-            0 responses
-          </span>
-        </div>
-
-        <p id="volunteer-level-explanation" style="font-size: 12px; color: var(--text-gray); margin: 0 0 10px; line-height: 1.4;">
-          Provisional volunteers see an approximate location first. You become Trusted after 3 good responses and 30 days.
-        </p>
-
-        <div style="display: flex; align-items: center; justify-content: space-between; font-size: 11px; color: var(--text-gray); border-top: 1px solid var(--border-color); padding-top: 8px;">
-          <span id="volunteer-expiry-text">Verification valid until: -</span>
-          <button type="button" id="volunteer-reverify-btn" class="btn btn-outline" onclick="SafeHer.volunteer.reverify()" style="display: none; padding: 3px 8px; font-size: 11px; color: var(--crimson); border-color: var(--crimson);">
-            Re-verify
-          </button>
-        </div>
-
-        <!-- Approval Explainer & Demo Button (Shown when status is pending or not yet approved) -->
-        <div id="volunteer-admin-approval-banner" style="display: none; margin-top: 10px; padding: 10px; background: #FFF9E6; border: 1px solid #FFE082; border-radius: 8px;">
-          <div style="display: flex; align-items: flex-start; gap: 8px;">
-            <span class="material-symbols-rounded" style="color: #F57F17; font-size: 18px; margin-top: 1px;">verified_user</span>
-            <div style="font-size: 11px; line-height: 1.4; color: #5D4037; flex: 1;">
-              <strong>Who approves volunteers?</strong>
-              <p style="margin: 2px 0 6px;">Safety Admins review and approve volunteers via the Admin Portal to ensure verified community responders in real emergencies.</p>
-              <div style="display: flex; gap: 6px; flex-wrap: wrap;">
-                <button type="button" class="btn btn-primary" onclick="SafeHer.volunteer.demoApproveSelf()" style="padding: 4px 10px; font-size: 11px; height: 28px; min-height: 28px;">
-                  ⚡ Instant Demo Approval
-                </button>
-                <a href="admin.html" target="_blank" class="btn btn-outline" style="padding: 4px 10px; font-size: 11px; height: 28px; min-height: 28px; text-decoration: none; display: inline-flex; align-items: center; gap: 4px;">
-                  Open Admin Portal
-                </a>
-              </div>
-            </div>
-          </div>
-        </div>
-      </div>
-
-      <!-- Volunteer Status Card with Toggle -->
-      <div class="volunteer-status-card">
+      <!-- Volunteer Status Card with Toggle (Primary Control at Top) -->
+      <div class="volunteer-status-card" style="margin-bottom: 12px;">
         <div class="volunteer-toggle-row">
           <div class="volunteer-toggle-info">
             <span class="volunteer-card-title">Available to help</span>
@@ -2414,6 +2371,57 @@
           <span>You responded to this alert. Follow safety instructions.</span>
         </div>
       </div>
+
+      <!-- Volunteer Status and Badge Card -->
+      <div id="volunteer-badge-profile-card" class="volunteer-status-card" style="margin-bottom: 12px; padding: 14px;">
+        <div style="display: flex; align-items: center; justify-content: space-between; margin-bottom: 8px;">
+          <div style="display: flex; align-items: center; gap: 8px;">
+            <span id="volunteer-level-badge" style="display: inline-flex; align-items: center; gap: 4px; padding: 3px 10px; border-radius: 12px; font-size: 12px; font-weight: 700; background: #FCEFF3; color: var(--crimson); border: 1px solid var(--crimson);">
+              <span class="material-symbols-rounded" style="font-size: 14px;">shield</span>
+              <span id="volunteer-level-text">Provisional</span>
+            </span>
+            <span id="volunteer-status-pill" style="font-size: 11px; font-weight: 600; padding: 2px 8px; border-radius: 10px; background: #F0F0F0; color: #555;">
+              Status: Ready
+            </span>
+          </div>
+          <span id="volunteer-completed-responses" style="font-size: 12px; font-weight: 600; color: var(--text-dark);">
+            0 responses
+          </span>
+        </div>
+
+        <p id="volunteer-level-explanation" style="font-size: 12px; color: var(--text-gray); margin: 0 0 10px; line-height: 1.4;">
+          Provisional volunteers see an approximate location first. You become Trusted after 3 good responses and 30 days.
+        </p>
+
+        <div style="display: flex; align-items: center; justify-content: space-between; font-size: 11px; color: var(--text-gray); border-top: 1px solid var(--border-color); padding-top: 8px;">
+          <span id="volunteer-expiry-text">Verification valid until: -</span>
+          <button type="button" id="volunteer-reverify-btn" class="btn btn-outline" onclick="SafeHer.volunteer.reverify()" style="display: none; padding: 3px 8px; font-size: 11px; color: var(--crimson); border-color: var(--crimson);">
+            Re-verify
+          </button>
+        </div>
+
+        <!-- Approval Explainer & Demo Button (Shown when status is pending or not yet approved) -->
+        <div id="volunteer-admin-approval-banner" style="display: none; margin-top: 10px; padding: 10px; background: #FFF9E6; border: 1px solid #FFE082; border-radius: 8px;">
+          <div style="display: flex; align-items: flex-start; gap: 8px;">
+            <span class="material-symbols-rounded" style="color: #F57F17; font-size: 18px; margin-top: 1px;">verified_user</span>
+            <div style="font-size: 11px; line-height: 1.4; color: #5D4037; flex: 1;">
+              <strong>Who approves volunteers?</strong>
+              <p style="margin: 2px 0 6px;">Safety Admins review and approve volunteers via the Admin Portal to ensure verified community responders in real emergencies.</p>
+              <div style="display: flex; gap: 6px; flex-wrap: wrap;">
+                <button type="button" class="btn btn-primary" onclick="SafeHer.volunteer.demoApproveSelf()" style="padding: 4px 10px; font-size: 11px; height: 28px; min-height: 28px;">
+                  ⚡ Instant Demo Approval
+                </button>
+                <a href="admin.html" target="_blank" class="btn btn-outline" style="padding: 4px 10px; font-size: 11px; height: 28px; min-height: 28px; text-decoration: none; display: inline-flex; align-items: center; gap: 4px;">
+                  Open Admin Portal
+                </a>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Optional Verified Responder Application Container -->
+      <div id="volunteer-app-container" style="margin-bottom:16px;"></div>
 
       <!-- Standing Info Card -->
       <div class="volunteer-info-card">
@@ -3850,7 +3858,7 @@
 <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
 <script src="./js/config.js?v=94"></script>
 <script src="./js/storage.js?v=94"></script>
-<script src="./js/api.js?v=98"></script>
+<script src="./js/api.js?v=99"></script>
 <script src="./js/i18n.js?v=94"></script>
 <script src="./js/helpdata.js?v=94"></script>
 <script src="./js/help_rights.js?v=94"></script>
@@ -3867,7 +3875,7 @@
 <script src="./js/share_location.js?v=98"></script>
 <script src="./js/places.js?v=94"></script>
 <script src="./js/ride.js?v=95"></script>
-<script src="./js/volunteer.js?v=95"></script>
+<script src="./js/volunteer.js?v=99"></script>
 <script src="./js/volunteer-apply.js?v=95"></script>
 <script src="./js/timer.js?v=95"></script>
 <script src="./js/fakecall.js?v=94"></script>
@@ -3877,6 +3885,6 @@
 <script src="./js/notifications.js?v=95"></script>
 <script src="./js/pocket_guard.js?v=94"></script>
 <script src="./js/live_sentinel.js?v=94"></script>
-<script src="./js/safe_routes.js?v=96"></script>
+<script src="./js/safe_routes.js?v=99"></script>
 </body>
 </html>

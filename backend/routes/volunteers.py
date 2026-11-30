@@ -947,12 +947,12 @@ def get_nearby_alerts():
         if v_lat is None or v_lng is None:
             v_lat, v_lng = 12.9716, 77.5946
 
-    # Retrieve active alerts (prioritize other users, fallback to any active alert for test/demo)
+    # Retrieve active emergency SOS alerts (exclude non-emergency share_location / ride_safety modes)
     cursor.execute('''
         SELECT a.id, a.user_id, a.mode, a.status, a.lat, a.lng, a.started_at, a.share_token, COALESCE(u.name, 'SafeHer User') AS name
         FROM alerts a
         LEFT JOIN users u ON a.user_id = u.id
-        WHERE a.status = 'active' AND a.user_id != ?
+        WHERE a.status = 'active' AND COALESCE(a.mode, 'normal') NOT IN ('share_location', 'ride_safety') AND a.user_id != ?
         ORDER BY a.id DESC;
     ''', (user_id,))
     active_alerts = cursor.fetchall()
@@ -962,7 +962,7 @@ def get_nearby_alerts():
             SELECT a.id, a.user_id, a.mode, a.status, a.lat, a.lng, a.started_at, a.share_token, COALESCE(u.name, 'SafeHer User') AS name
             FROM alerts a
             LEFT JOIN users u ON a.user_id = u.id
-            WHERE a.status = 'active'
+            WHERE a.status = 'active' AND COALESCE(a.mode, 'normal') NOT IN ('share_location', 'ride_safety')
             ORDER BY a.id DESC;
         ''')
         active_alerts = cursor.fetchall()

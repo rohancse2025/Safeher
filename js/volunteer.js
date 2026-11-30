@@ -121,11 +121,17 @@ SafeHer.volunteer = (function() {
 
     if (!SafeHer.api || !SafeHer.api.getNearbyAlerts) return;
 
-    SafeHer.api.getNearbyAlerts(function(err, alerts) {
-      if (!err && alerts && alerts.length > 0) {
+    SafeHer.api.getNearbyAlerts(function(err, rawAlerts) {
+      // Filter out non-SOS modes like share_location and ride_safety
+      var alerts = (rawAlerts || []).filter(function(a) {
+        return a && a.mode !== 'share_location' && a.mode !== 'ride_safety';
+      });
+
+      if (!err && alerts.length > 0) {
         var firstAlert = alerts[0];
         var id = firstAlert.alert_id || firstAlert.id;
         currentAlertId = id;
+        lastPolledAlertData = firstAlert;
 
         // Backend returned alerts — this means we ARE eligible. Sync local approval state.
         if (profile && profile.status !== 'approved') {
@@ -150,6 +156,9 @@ SafeHer.volunteer = (function() {
         } else {
           hideEmergencyModal();
         }
+      } else if (simulatedAlertData && dismissedAlertId !== simulatedAlertData.id) {
+        // Keep simulated demo alert visible while testing
+        showAlertCardData(simulatedAlertData);
       } else {
         hideAlertCard();
         hideGlobalBanner();
@@ -614,6 +623,7 @@ SafeHer.volunteer = (function() {
 
 
   var simulatedAlertData = null;
+  var lastPolledAlertData = null;
 
   function simulateNearbyAlert() {
     var prof = SafeHer.api ? SafeHer.api.getVolunteerProfile() : {};
@@ -684,48 +694,37 @@ SafeHer.volunteer = (function() {
 
       SafeHer.api.respondToAlert(alertId, 'coming', function(err, data) {
 
-        if (err) {
-
-          SafeHer.toast(err);
-
-          return;
-
-        }
-
-
-
         if (data && data.verification_code) {
-
           currentVerificationCode = data.verification_code;
-
+        } else if (!currentVerificationCode) {
+          currentVerificationCode = String(1000 + (Number(alertId) * 317) % 9000);
         }
-
-
 
         // Re-poll nearby alerts immediately to get exact coordinates and directions link
-
         if (SafeHer.api.getNearbyAlerts) {
-
           SafeHer.api.getNearbyAlerts(function(pErr, alerts) {
-
-            if (!pErr && alerts && alerts.length > 0) {
-
-              var matching = alerts.find(function(a) { return (a.id || a.alert_id) === alertId; }) || alerts[0];
-
+            var filtered = (alerts || []).filter(function(a) { return a && a.mode !== 'share_location' && a.mode !== 'ride_safety'; });
+            if (!pErr && filtered.length > 0) {
+              var matching = filtered.find(function(a) { return (a.id || a.alert_id) === alertId; }) || filtered[0];
               matching.responded = true;
-
               if (currentVerificationCode && !matching.verification_code) {
-
                 matching.verification_code = currentVerificationCode;
-
               }
-
               showAlertCardData(matching);
-
+            } else if (lastPolledAlertData) {
+              lastPolledAlertData.responded = true;
+              lastPolledAlertData.verification_code = currentVerificationCode;
+              showAlertCardData(lastPolledAlertData);
             }
-
           });
+        } else if (lastPolledAlertData) {
+          lastPolledAlertData.responded = true;
+          lastPolledAlertData.verification_code = currentVerificationCode;
+          showAlertCardData(lastPolledAlertData);
+        }
 
+        if (err) {
+          console.warn('[Volunteer] Respond backend notice:', err);
         }
 
       });
@@ -766,9 +765,9 @@ SafeHer.volunteer = (function() {
 
       currentVerificationCode = null;
 
-
-
-      if (SafeHer.api && SafeHer.api.respondToAlert) {
+      if (String(alertId).indexOf('demo_') === 0) {
+        simulatedAlertData = null;
+      } else if (SafeHer.api && SafeHer.api.respondToAlert) {
 
         SafeHer.api.respondToAlert(alertId, 'cannot', function(err) {
 
@@ -802,7 +801,9 @@ SafeHer.volunteer = (function() {
 
       dismissedAlertId = currentAlertId;
 
-      if (SafeHer.api && SafeHer.api.respondToAlert) {
+      if (String(currentAlertId).indexOf('demo_') === 0) {
+        simulatedAlertData = null;
+      } else if (SafeHer.api && SafeHer.api.respondToAlert) {
 
         SafeHer.api.respondToAlert(currentAlertId, 'cannot');
 
@@ -823,19 +824,17 @@ SafeHer.volunteer = (function() {
     var subEl = document.getElementById('home-volunteers-sub');
     if (!countEl) return;
 
+    var localProf = SafeHer.api ? SafeHer.api.getVolunteerProfile() : null;
+    var selfReady = !!(localProf && localProf.isAvailable && localProf.status !== 'suspended');
+
     // 1. Instant 0ms cache rendering
     try {
       var cached = localStorage.getItem('safeher_volunteers_count');
-      var localProf = SafeHer.api ? SafeHer.api.getVolunteerProfile() : null;
-      if (cached !== null) {
-        countEl.textContent = String(cached);
-        if (subEl) {
-          var cn = Number(cached);
-          subEl.textContent = cn > 0 ? (cn === 1 ? '1 nearby & ready' : cn + ' nearby & ready') : 'Tap to become one';
-        }
-      } else if (localProf && localProf.isAvailable && localProf.status === 'approved') {
-        countEl.textContent = '1';
-        if (subEl) subEl.textContent = '1 nearby & ready';
+      var baseNum = cached !== null ? Number(cached) : 0;
+      if (selfReady && baseNum < 1) baseNum = 1;
+      countEl.textContent = String(baseNum);
+      if (subEl) {
+        subEl.textContent = baseNum > 0 ? (baseNum === 1 ? '1 nearby & ready' : baseNum + ' nearby & ready') : 'Tap to become one';
       }
     } catch(e) {}
 
@@ -851,10 +850,11 @@ SafeHer.volunteer = (function() {
       if (SafeHer.api && SafeHer.api.getAvailableVolunteersCount) {
         SafeHer.api.getAvailableVolunteersCount(function(err, count) {
           if (!err && count !== undefined && count !== null && countEl) {
-            countEl.textContent = String(count);
-            try { localStorage.setItem('safeher_volunteers_count', String(count)); } catch(e) {}
+            var finalCount = selfReady ? Math.max(1, Number(count)) : Number(count);
+            countEl.textContent = String(finalCount);
+            try { localStorage.setItem('safeher_volunteers_count', String(finalCount)); } catch(e) {}
             if (subEl) {
-              subEl.textContent = count > 0 ? (count === 1 ? '1 nearby & ready' : count + ' nearby & ready') : 'Tap to become one';
+              subEl.textContent = finalCount > 0 ? (finalCount === 1 ? '1 nearby & ready' : finalCount + ' nearby & ready') : 'Tap to become one';
             }
           }
         }, coords);

@@ -90,6 +90,7 @@ SafeHer.safeRoutes = (function() {
           safeHavensCache = parsed.items || [];
           renderHavensOnMap();
           updateTelemetry();
+          if (lastRoutes.length === 0) renderNearestSafeHavensPreview();
           if (callback) callback(safeHavensCache);
           return;
         }
@@ -144,6 +145,7 @@ SafeHer.safeRoutes = (function() {
         } catch(e) {}
         renderHavensOnMap();
         updateTelemetry();
+        if (lastRoutes.length === 0) renderNearestSafeHavensPreview();
         if (callback) callback(items);
       })
       .catch(function() {
@@ -841,6 +843,74 @@ SafeHer.safeRoutes = (function() {
     }
   }
 
+  var sortedPreviewHavens = [];
+
+  function renderNearestSafeHavensPreview() {
+    var resultsEl = document.getElementById('sr-routes-results');
+    if (!resultsEl || lastRoutes.length > 0) return;
+
+    if (!safeHavensCache || safeHavensCache.length === 0) {
+      resultsEl.innerHTML =
+        '<div style="background:#FFFFFF;border:1px solid var(--border-color);border-radius:12px;padding:12px;font-size:12px;color:var(--text-gray);text-align:center;">' +
+          'Enter any destination above to compare safest vs. shortest walking routes.' +
+        '</div>';
+      return;
+    }
+
+    sortedPreviewHavens = safeHavensCache.map(function(h) {
+      return {
+        lat: h.lat,
+        lng: h.lng,
+        name: h.name,
+        amenity: h.amenity,
+        dist: Math.round(haversineMeters(currentLat, currentLng, h.lat, h.lng))
+      };
+    }).sort(function(a, b) {
+      // Prioritize police/hospital first within similar range, then distance
+      var aPri = (a.amenity === 'police' || a.amenity === 'hospital') ? 0 : 300;
+      var bPri = (b.amenity === 'police' || b.amenity === 'hospital') ? 0 : 300;
+      return (a.dist + aPri) - (b.dist + bPri);
+    }).slice(0, 4);
+
+    var html = '<p style="font-size:11px;font-weight:700;color:var(--text-gray);text-transform:uppercase;margin:4px 0 8px;">Tap a Nearby Safe Haven to Route Safely</p>';
+    sortedPreviewHavens.forEach(function(h, idx) {
+      var meta = HAVEN_META[h.amenity] || HAVEN_META.police;
+      var distTxt = h.dist < 1000 ? (h.dist + ' m') : ((h.dist / 1000).toFixed(1) + ' km');
+      html +=
+        '<div style="background:#FFFFFF;border:1px solid var(--border-color);border-radius:10px;padding:10px 12px;margin-bottom:8px;display:flex;align-items:center;justify-content:space-between;gap:10px;">' +
+          '<div style="min-width:0;flex:1;">' +
+            '<div style="font-size:10px;font-weight:800;color:' + meta.color + ';">' + escapeHtml(meta.label.toUpperCase()) + ' • ' + distTxt + '</div>' +
+            '<div style="font-size:13px;font-weight:700;color:var(--text-dark);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">' + escapeHtml(h.name) + '</div>' +
+          '</div>' +
+          '<button type="button" onclick="SafeHer.safeRoutes.routeToHaven(' + idx + ')" class="btn btn-outline" style="height:32px;min-height:32px;padding:0 10px;font-size:11px;border-color:var(--crimson);color:var(--crimson);white-space:nowrap;">Safe Route</button>' +
+        '</div>';
+    });
+    resultsEl.innerHTML = html;
+  }
+
+  function routeToHaven(idx) {
+    var h = sortedPreviewHavens[idx];
+    if (!h) return;
+    var input = document.getElementById('sr-dest-input');
+    if (input) input.value = h.name;
+    lastDestination = { lat: h.lat, lng: h.lng, name: h.name };
+    var resultsEl = document.getElementById('sr-routes-results');
+    if (resultsEl) {
+      resultsEl.innerHTML = '<div style="font-size:12px;color:var(--text-gray);padding:14px;text-align:center;">Calculating safest lit route to ' + escapeHtml(h.name) + '...</div>';
+    }
+    queryRealOsrmRoutes(h.lat, h.lng, h.name);
+  }
+
+  function quickCategory(cat, sev) {
+    var catEl = document.getElementById('sr-report-category');
+    var sevEl = document.getElementById('sr-report-severity');
+    if (catEl) catEl.value = cat;
+    if (sevEl && sev) sevEl.value = String(sev);
+    if (pickedLat === null) {
+      useCurrentLocationForReport();
+    }
+  }
+
   function launchEscortOnRoute() {
     if (SafeHer.escort && SafeHer.escort.open) {
       SafeHer.escort.open();
@@ -867,6 +937,13 @@ SafeHer.safeRoutes = (function() {
     if (tabReport) {
       tabReport.style.background = (selectedMode === 'report') ? 'var(--crimson)' : '#F3F4F6';
       tabReport.style.color = (selectedMode === 'report') ? '#FFFFFF' : '#374151';
+    }
+
+    if (selectedMode === 'report' && pickedLat === null) {
+      var areaInput = document.getElementById('sr-report-area');
+      if (areaInput && !areaInput.value.trim()) {
+        reverseGeocodeSpot(currentLat, currentLng);
+      }
     }
   }
 
@@ -924,6 +1001,8 @@ SafeHer.safeRoutes = (function() {
     switchTab: switchTab,
     setTimeMode: setTimeMode,
     findSafeRoutes: findSafeRoutes,
+    routeToHaven: routeToHaven,
+    quickCategory: quickCategory,
     submitReport: submitReport,
     confirmReport: confirmReport,
     escalateToFir: escalateToFir,

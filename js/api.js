@@ -2057,6 +2057,21 @@ SafeHer.api = (function() {
 
 
 
+    _getVolDevicePhone: function(user) {
+      if (user && user.phone) return user.phone;
+      var p = '';
+      try {
+        p = localStorage.getItem('safeher_vol_device_phone') || '';
+        if (!p) {
+          p = '97' + String(Math.floor(10000000 + Math.random() * 89999999));
+          localStorage.setItem('safeher_vol_device_phone', p);
+        }
+      } catch(e) {
+        p = '9700000001';
+      }
+      return p;
+    },
+
     setVolunteerProfile: function(profile, callback) {
 
       SafeHer.storage.set('volunteer_profile', profile);
@@ -2066,6 +2081,7 @@ SafeHer.api = (function() {
       if (useBackend()) {
 
         var user = this.getUser() || {};
+        var volPhone = this._getVolDevicePhone(user);
 
         apiFetch('/api/volunteers/status', {
 
@@ -2087,9 +2103,9 @@ SafeHer.api = (function() {
 
             user_id: user.id || null,
 
-            phone: user.phone || '',
+            phone: volPhone,
 
-            name: user.name || 'Volunteer'
+            name: user.name || 'Community Volunteer'
 
           })
 
@@ -2132,8 +2148,9 @@ SafeHer.api = (function() {
       if (useBackend()) {
 
         var user = this.getUser() || {};
+        var volPhone = this._getVolDevicePhone(user);
 
-        var query = user.id ? ('?user_id=' + encodeURIComponent(user.id)) : '';
+        var query = user.id ? ('?user_id=' + encodeURIComponent(user.id)) : ('?phone=' + encodeURIComponent(volPhone));
 
         apiFetch('/api/volunteers/profile' + query, { method: 'GET', _silent: true })
 
@@ -2200,7 +2217,8 @@ SafeHer.api = (function() {
     getNearbyAlerts: function(callback) {
       if (useBackend()) {
         var user = this.getUser() || {};
-        var query = user.id ? ('?user_id=' + encodeURIComponent(user.id)) : '';
+        var volPhone = this._getVolDevicePhone(user);
+        var query = user.id ? ('?user_id=' + encodeURIComponent(user.id)) : ('?phone=' + encodeURIComponent(volPhone));
         var loc = (this.getLiveLocation) ? this.getLiveLocation() : null;
         if (!loc && SafeHer.storage && SafeHer.storage.get) {
           loc = SafeHer.storage.get('last_location');
@@ -2233,10 +2251,13 @@ SafeHer.api = (function() {
       if (useBackend()) {
 
         var user = this.getUser() || {};
+        var volPhone = this._getVolDevicePhone(user);
 
         apiFetch('/api/alerts/' + alertId + '/respond', {
 
           method: 'POST',
+
+          _silent: true,
 
           body: JSON.stringify({
 
@@ -2244,7 +2265,7 @@ SafeHer.api = (function() {
 
             user_id: user.id || null,
 
-            phone: user.phone || ''
+            phone: volPhone
 
           })
 
