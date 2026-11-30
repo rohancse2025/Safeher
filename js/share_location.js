@@ -286,21 +286,17 @@ SafeHer.shareLocation = (function() {
       contacts = SafeHer.storage.get('contacts') || [];
     }
     if (session && session.contactIds && session.contactIds.length > 0) {
+      var idStrings = session.contactIds.map(function(id) { return String(id); });
       for (var i = 0; i < contacts.length; i++) {
-        if (session.contactIds.indexOf(contacts[i].id) !== -1 && contacts[i].phone) {
-          targetPhone = contacts[i].phone.replace(/\D/g, '');
+        if (idStrings.indexOf(String(contacts[i].id)) !== -1 && contacts[i].phone) {
+          targetPhone = contacts[i].phone;
           break;
         }
       }
     }
     if (!targetPhone && contacts.length > 0 && contacts[0].phone) {
-      targetPhone = contacts[0].phone.replace(/\D/g, '');
+      targetPhone = contacts[0].phone;
     }
-    if (targetPhone.length === 10) targetPhone = '91' + targetPhone;
-
-    var waUrl = targetPhone
-      ? ('https://wa.me/' + targetPhone + '?text=' + encodeURIComponent(message))
-      : ('https://api.whatsapp.com/send?text=' + encodeURIComponent(message));
 
     if (SafeHer.toast) {
       SafeHer.toast('Opening WhatsApp...');
@@ -309,6 +305,11 @@ SafeHer.shareLocation = (function() {
     if (SafeHer.openWhatsApp) {
       SafeHer.openWhatsApp(targetPhone, message);
     } else {
+      var cleanP = String(targetPhone || '').replace(/\D/g, '');
+      if (cleanP.length === 10) cleanP = '91' + cleanP;
+      var waUrl = cleanP
+        ? ('https://wa.me/' + cleanP + '?text=' + encodeURIComponent(message))
+        : ('https://api.whatsapp.com/send?text=' + encodeURIComponent(message));
       window.open(waUrl, '_blank', 'noopener,noreferrer');
     }
   }
@@ -569,7 +570,8 @@ SafeHer.shareLocation = (function() {
     var checkedBoxes = document.querySelectorAll('.share-contact-checkbox:checked');
     selectedContactIds = [];
     checkedBoxes.forEach(function(box) {
-      selectedContactIds.push(parseInt(box.value, 10));
+      var val = box.value;
+      selectedContactIds.push(/^\d+$/.test(val) ? parseInt(val, 10) : val);
     });
 
     if (selectedContactIds.length === 0) {
@@ -667,8 +669,10 @@ SafeHer.shareLocation = (function() {
       startBtn.innerHTML = '<span class="material-symbols-rounded">share_location</span>Start Sharing (Auto WhatsApp)';
     }
 
-    // 2. Auto-dispatch in background via server (like SOS - no app switching required!)
-    SafeHer.toast('Starting live location... Alerting contacts automatically via WhatsApp');
+    // 2. Immediately open WhatsApp for direct 1-tap send (same user-gesture reliability as stop!)
+    //    AND dispatch automated server notifications in parallel below.
+    SafeHer.toast('Starting live location... Opening WhatsApp to send tracking link');
+    shareViaWhatsApp();
 
     // 3. Background GPS refinement
     if (navigator.geolocation) {
@@ -833,20 +837,22 @@ SafeHer.shareLocation = (function() {
     var targetPhone = '';
     var contacts = (SafeHer.api && SafeHer.api.getContacts) ? SafeHer.api.getContacts() : [];
     if (session && session.contactIds && session.contactIds.length > 0) {
+      var stopIdStrings = session.contactIds.map(function(id) { return String(id); });
       for (var i = 0; i < contacts.length; i++) {
-        if (session.contactIds.indexOf(contacts[i].id) !== -1 && contacts[i].phone) {
-          targetPhone = contacts[i].phone.replace(/\D/g, '');
+        if (stopIdStrings.indexOf(String(contacts[i].id)) !== -1 && contacts[i].phone) {
+          targetPhone = contacts[i].phone;
           break;
         }
       }
     }
     if (!targetPhone && contacts.length > 0 && contacts[0].phone) {
-      targetPhone = contacts[0].phone.replace(/\D/g, '');
+      targetPhone = contacts[0].phone;
     }
-    if (targetPhone.length === 10) targetPhone = '91' + targetPhone;
 
-    var waUrl = targetPhone
-      ? ('https://wa.me/' + targetPhone + '?text=' + encodeURIComponent(message))
+    var cleanStopPhone = String(targetPhone || '').replace(/\D/g, '');
+    if (cleanStopPhone.length === 10) cleanStopPhone = '91' + cleanStopPhone;
+    var waUrl = cleanStopPhone
+      ? ('https://wa.me/' + cleanStopPhone + '?text=' + encodeURIComponent(message))
       : ('https://api.whatsapp.com/send?text=' + encodeURIComponent(message));
 
     stopSharing(false);
