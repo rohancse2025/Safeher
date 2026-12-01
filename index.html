@@ -43,7 +43,7 @@
     if ('caches' in window) {
       caches.keys().then(function(keys) {
         keys.forEach(function(k) {
-          if (k.indexOf('safeher-') === 0 && k !== 'safeher-v94') caches.delete(k);
+          if (k.indexOf('safeher-') === 0 && k !== 'safeher-v100') caches.delete(k);
         });
       });
     }
@@ -901,9 +901,9 @@
               <button type="button" id="sr-time-night" onclick="SafeHer.safeRoutes.setTimeMode('night')" style="border:none;border-radius:6px;padding:3px 8px;font-size:10px;font-weight:700;cursor:pointer;background:#111827;color:#FFFFFF;">🌙 Night (7PM+)</button>
             </div>
           </div>
-          <div style="display:flex;gap:8px;">
-            <input type="text" id="sr-dest-input" class="form-input" placeholder="Search street, metro, landmark..." style="flex:1;margin:0;font-size:13px;" />
-            <button type="button" class="btn btn-crimson" onclick="SafeHer.safeRoutes.findSafeRoutes()" style="padding:0 14px;height:42px;min-height:42px;font-size:13px;white-space:nowrap;">Analyze</button>
+          <div style="display:flex;gap:8px;align-items:center;">
+            <input type="text" id="sr-dest-input" class="form-input" placeholder="Search street, metro, landmark..." style="flex:1;min-width:0;width:auto;margin:0;font-size:13px;" />
+            <button type="button" class="btn btn-crimson" onclick="SafeHer.safeRoutes.findSafeRoutes()" style="width:auto;flex-shrink:0;padding:0 16px;height:42px;min-height:42px;font-size:13px;white-space:nowrap;">Analyze</button>
           </div>
           <p style="font-size:11px;color:var(--text-gray);margin:8px 0 0;">Compares real pedestrian paths vs. lit arterial roads using OpenStreetMap amenities, road class, and community reports.</p>
         </div>
@@ -3885,6 +3885,6 @@
 <script src="./js/notifications.js?v=95"></script>
 <script src="./js/pocket_guard.js?v=94"></script>
 <script src="./js/live_sentinel.js?v=94"></script>
-<script src="./js/safe_routes.js?v=99"></script>
+<script src="./js/safe_routes.js?v=100"></script>
 </body>
 </html>

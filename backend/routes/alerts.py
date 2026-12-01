@@ -165,12 +165,12 @@ def create_alert_internal(user_id, user_name, mode='normal', lat=12.9716, lng=77
         else:
             cursor.execute('''
                 SELECT COUNT(*) AS count FROM alerts
-                WHERE user_id = ? AND mode != 'uneasy' AND started_at >= datetime('now', '-1 hour');
+                WHERE user_id = ? AND COALESCE(mode, 'normal') NOT IN ('uneasy', 'share_location', 'ride_safety') AND started_at >= datetime('now', '-1 hour');
             ''', (user_id,))
-            if cursor.fetchone()['count'] >= 5:
+            if cursor.fetchone()['count'] >= 30:
                 if close_conn:
                     conn.close()
-                return False, "Rate limit exceeded: maximum 5 SOS alerts per hour", 429
+                return False, "Rate limit exceeded: maximum 30 SOS alerts per hour", 429
 
     try:
         # 1. Insert alert record with reason

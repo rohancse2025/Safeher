@@ -102,13 +102,64 @@ SafeHer.safeRoutes = (function() {
       'way["amenity"~"police|hospital"](around:' + (radiusM || 2500) + ',' + lat + ',' + lng + ');' +
       ');out center 45;';
 
+    function fetchHavensFromNominatim() {
+      var dLng = 0.045;
+      var dLat = 0.045;
+      var viewbox = (lng - dLng) + ',' + (lat + dLat) + ',' + (lng + dLng) + ',' + (lat - dLat);
+      var queries = [
+        { q: 'police station', amenity: 'police' },
+        { q: 'hospital', amenity: 'hospital' },
+        { q: 'pharmacy', amenity: 'pharmacy' }
+      ];
+      Promise.all(queries.map(function(item) {
+        var u = 'https://nominatim.openstreetmap.org/search?format=json&limit=5&bounded=1&viewbox=' +
+          encodeURIComponent(viewbox) + '&q=' + encodeURIComponent(item.q);
+        return fetch(u)
+          .then(function(r) { return r.json(); })
+          .then(function(list) {
+            return (list || []).map(function(p) {
+              return {
+                id: 'nom_' + p.place_id,
+                lat: parseFloat(p.lat),
+                lng: parseFloat(p.lon),
+                amenity: item.amenity,
+                name: (p.display_name || item.amenity).split(',')[0].trim(),
+                opening_hours: ''
+              };
+            });
+          })
+          .catch(function() { return []; });
+      })).then(function(results) {
+        var merged = [];
+        var seen = {};
+        results.forEach(function(arr) {
+          arr.forEach(function(h) {
+            if (!isNaN(h.lat) && !isNaN(h.lng) && !seen[h.id]) {
+              seen[h.id] = true;
+              merged.push(h);
+            }
+          });
+        });
+        if (merged.length > 0) {
+          safeHavensCache = merged;
+          try {
+            sessionStorage.setItem(cacheKey, JSON.stringify({ ts: Date.now(), items: merged }));
+          } catch(e) {}
+        }
+        renderHavensOnMap();
+        updateTelemetry();
+        if (lastRoutes.length === 0) renderNearestSafeHavensPreview();
+        if (callback) callback(safeHavensCache);
+      });
+    }
+
     function tryEndpoint(idx) {
       if (idx >= OVERPASS_ENDPOINTS.length) {
-        if (callback) callback(safeHavensCache);
+        fetchHavensFromNominatim();
         return;
       }
       var ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
-      var tId = ctrl ? setTimeout(function() { ctrl.abort(); }, 7000) : null;
+      var tId = ctrl ? setTimeout(function() { ctrl.abort(); }, 4500) : null;
 
       fetch(OVERPASS_ENDPOINTS[idx], {
         method: 'POST',
