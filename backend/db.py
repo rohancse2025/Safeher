@@ -241,6 +241,12 @@ def init_db():
         cursor.execute("ALTER TABLE alerts ADD COLUMN note TEXT;")
     if 'reason' not in alert_cols:
         cursor.execute("ALTER TABLE alerts ADD COLUMN reason TEXT DEFAULT 'manual';")
+    if 'location_available' not in alert_cols:
+        cursor.execute("ALTER TABLE alerts ADD COLUMN location_available INTEGER DEFAULT 1;")
+    if 'client_request_id' not in alert_cols:
+        cursor.execute("ALTER TABLE alerts ADD COLUMN client_request_id TEXT;")
+    if 'volunteer_search_status' not in alert_cols:
+        cursor.execute("ALTER TABLE alerts ADD COLUMN volunteer_search_status TEXT DEFAULT 'pending';")
 
     cursor.execute("PRAGMA table_info(volunteers);")
     existing_vol_cols = {col['name'] for col in cursor.fetchall()}
@@ -276,10 +282,18 @@ def init_db():
         ('interview_called_applicant_number', 'INTEGER DEFAULT 0'),
         ('interview_by', 'TEXT'),
         ('interview_at', 'TIMESTAMP'),
+        ('location_updated_at', 'TIMESTAMP'),
     ]
     for col_name, col_type in vol_columns_to_add:
         if col_name not in existing_vol_cols:
             cursor.execute(f"ALTER TABLE volunteers ADD COLUMN {col_name} {col_type};")
+
+    # Backfill location_updated_at for existing approved volunteers with coordinates
+    cursor.execute('''
+        UPDATE volunteers
+        SET location_updated_at = COALESCE(location_updated_at, updated_at, CURRENT_TIMESTAMP)
+        WHERE lat IS NOT NULL AND lng IS NOT NULL AND location_updated_at IS NULL;
+    ''')
 
     # 6. Responses table
     cursor.execute('''
@@ -753,19 +767,129 @@ def init_db():
             user_id INTEGER,
             lat REAL NOT NULL,
             lng REAL NOT NULL,
+            public_lat REAL,
+            public_lng REAL,
+            location_precision TEXT DEFAULT 'approximate',
             area_name TEXT,
             category TEXT NOT NULL,
             severity INTEGER DEFAULT 3,
             description TEXT,
+            supporting_context TEXT,
             is_anonymous INTEGER DEFAULT 1,
             time_of_day TEXT DEFAULT 'night',
+            incident_at TEXT,
+            expires_at TEXT,
             confirmations INTEGER DEFAULT 1,
+            flags_count INTEGER DEFAULT 0,
             status TEXT DEFAULT 'active',
+            verification_status TEXT DEFAULT 'unverified',
+            reporter_hash TEXT,
+            reviewer_name TEXT,
+            reviewed_at TIMESTAMP,
+            review_note TEXT,
             created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
         );
     ''')
+    cursor.execute("PRAGMA table_info(safety_reports);")
+    sr_cols = {row[1] for row in cursor.fetchall()}
+    sr_migrations = [
+        ('public_lat', 'REAL'),
+        ('public_lng', 'REAL'),
+        ('location_precision', "TEXT DEFAULT 'approximate'"),
+        ('supporting_context', 'TEXT'),
+        ('incident_at', 'TEXT'),
+        ('expires_at', 'TEXT'),
+        ('flags_count', 'INTEGER DEFAULT 0'),
+        ('verification_status', "TEXT DEFAULT 'unverified'"),
+        ('reporter_hash', 'TEXT'),
+        ('reviewer_name', 'TEXT'),
+        ('reviewed_at', 'TIMESTAMP'),
+        ('review_note', 'TEXT')
+    ]
+    for col_name, col_type in sr_migrations:
+        if col_name not in sr_cols:
+            cursor.execute(f"ALTER TABLE safety_reports ADD COLUMN {col_name} {col_type};")
+
+    # Safely backfill legacy safety_reports rows so expiry & verification logic works uniformly
+    cursor.execute('''
+        UPDATE safety_reports
+        SET public_lat = COALESCE(public_lat, lat),
+            public_lng = COALESCE(public_lng, lng),
+            location_precision = COALESCE(location_precision, 'approximate'),
+            incident_at = COALESCE(incident_at, created_at),
+            expires_at = COALESCE(expires_at, datetime(COALESCE(created_at, CURRENT_TIMESTAMP), '+30 days')),
+            verification_status = COALESCE(
+                verification_status,
+                CASE WHEN COALESCE(confirmations, 1) >= 2 THEN 'corroborated' ELSE 'unverified' END
+            )
+        WHERE public_lat IS NULL
+           OR expires_at IS NULL
+           OR verification_status IS NULL
+           OR incident_at IS NULL;
+    ''')
+
     cursor.execute('CREATE INDEX IF NOT EXISTS idx_safety_reports_loc ON safety_reports(lat, lng);')
+    cursor.execute('CREATE INDEX IF NOT EXISTS idx_safety_reports_pub_loc ON safety_reports(public_lat, public_lng);')
     cursor.execute('CREATE INDEX IF NOT EXISTS idx_safety_reports_cat ON safety_reports(category);')
+    cursor.execute('CREATE INDEX IF NOT EXISTS idx_safety_reports_status_exp ON safety_reports(status, expires_at);')
+
+    # 22. Deduplicated Community Report Votes (confirmations & outdated/resolved/abuse flags)
+    cursor.execute('''
+        CREATE TABLE IF NOT EXISTS safety_report_votes (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            report_id INTEGER NOT NULL,
+            voter_hash TEXT NOT NULL,
+            vote_type TEXT NOT NULL,
+            note TEXT,
+            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+            UNIQUE(report_id, voter_hash, vote_type),
+            FOREIGN KEY (report_id) REFERENCES safety_reports(id) ON DELETE CASCADE
+        );
+    ''')
+    cursor.execute('CREATE INDEX IF NOT EXISTS idx_sr_votes_report ON safety_report_votes(report_id);')
+
+    # 23. Immutable Moderation Audit Trail for Safety Reports
+    cursor.execute('''
+        CREATE TABLE IF NOT EXISTS safety_report_moderations (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            report_id INTEGER NOT NULL,
+            reviewer TEXT NOT NULL,
+            action TEXT NOT NULL,
+            note TEXT,
+            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+            FOREIGN KEY (report_id) REFERENCES safety_reports(id) ON DELETE CASCADE
+        );
+    ''')
+    cursor.execute('CREATE INDEX IF NOT EXISTS idx_sr_mod_report ON safety_report_moderations(report_id);')
+
+    # 24. Persistent SOS-to-Volunteer Assistance Requests (tracks actual delivery, views, accept/decline, expiry)
+    cursor.execute('''
+        CREATE TABLE IF NOT EXISTS volunteer_requests (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            alert_id INTEGER NOT NULL,
+            volunteer_id INTEGER NOT NULL,
+            distance_km REAL,
+            distance_band TEXT,
+            approx_lat REAL,
+            approx_lng REAL,
+            request_status TEXT DEFAULT 'pending',
+            notification_channel TEXT DEFAULT 'inbox_poll',
+            notification_status TEXT DEFAULT 'queued_inbox',
+            notification_error TEXT,
+            verification_code TEXT,
+            expires_at TIMESTAMP NOT NULL,
+            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+            notified_at TIMESTAMP,
+            viewed_at TIMESTAMP,
+            responded_at TIMESTAMP,
+            completed_at TIMESTAMP,
+            UNIQUE(alert_id, volunteer_id),
+            FOREIGN KEY (alert_id) REFERENCES alerts(id) ON DELETE CASCADE,
+            FOREIGN KEY (volunteer_id) REFERENCES volunteers(id) ON DELETE CASCADE
+        );
+    ''')
+    cursor.execute('CREATE INDEX IF NOT EXISTS idx_vol_req_alert ON volunteer_requests(alert_id, request_status);')
+    cursor.execute('CREATE INDEX IF NOT EXISTS idx_vol_req_vol ON volunteer_requests(volunteer_id, request_status, expires_at);')
 
 
     conn.commit()

@@ -491,33 +491,12 @@ def get_active_share():
     ''', (row['id'],))
     c_rows = cursor.fetchall()
 
-    # Query recent contact responses for this user (deduplicated by contact & status)
-    cursor.execute('''
-        SELECT detail_json, ts FROM incident_events
-        WHERE user_id = ? AND type = 'contact_responded' AND ts >= datetime('now', '-2 hours')
-        ORDER BY id DESC LIMIT 20;
-    ''', (user['id'],))
-    ev_rows = cursor.fetchall()
-    responses = []
-    seen_contact_statuses = set()
-    import json as py_json
-    for ev in ev_rows:
-        try:
-            raw_det = ev['detail_json']
-            det = py_json.loads(raw_det) if isinstance(raw_det, str) else raw_det
-            if isinstance(det, dict) and det.get('status'):
-                c_name = str(det.get('contact') or 'Emergency Contact').strip()
-                c_status = str(det.get('status')).strip()
-                dedup_key = (c_name.lower(), c_status.lower())
-                if dedup_key not in seen_contact_statuses:
-                    seen_contact_statuses.add(dedup_key)
-                    responses.append({
-                        "name": c_name,
-                        "status": c_status,
-                        "time": ev['ts']
-                    })
-        except Exception:
-            pass
+    # Query contact responses strictly for this share session
+    try:
+        from services.events import get_session_contact_responses
+        responses = get_session_contact_responses(cursor, user_id=user['id'], share_id=row['id'])
+    except Exception:
+        responses = []
 
     conn.close()
 

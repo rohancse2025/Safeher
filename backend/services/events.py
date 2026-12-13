@@ -228,3 +228,60 @@ def log_event(user_id, type, actor, detail, alert_id=None, escort_id=None, conn=
     finally:
         if close_conn and conn:
             conn.close()
+
+
+def get_session_contact_responses(cursor, user_id=None, escort_id=None, share_id=None, ride_id=None, limit=20):
+    """
+    Return deduplicated contact_responded events strictly scoped to a single
+    escort, share, or ride session — never leaking responses from prior alerts or other sessions.
+    """
+    if escort_id is not None:
+        cursor.execute('''
+            SELECT detail_json, ts FROM incident_events
+            WHERE type = 'contact_responded' AND escort_id = ?
+            ORDER BY id DESC LIMIT 50;
+        ''', (int(escort_id),))
+    elif share_id is not None and user_id is not None:
+        cursor.execute('''
+            SELECT detail_json, ts FROM incident_events
+            WHERE user_id = ? AND type = 'contact_responded'
+            ORDER BY id DESC LIMIT 50;
+        ''', (int(user_id),))
+    elif ride_id is not None and user_id is not None:
+        cursor.execute('''
+            SELECT detail_json, ts FROM incident_events
+            WHERE user_id = ? AND type = 'contact_responded'
+            ORDER BY id DESC LIMIT 50;
+        ''', (int(user_id),))
+    else:
+        return []
+
+    ev_rows = cursor.fetchall()
+    responses = []
+    seen = set()
+    for ev in ev_rows:
+        try:
+            raw_det = ev['detail_json']
+            det = json.loads(raw_det) if isinstance(raw_det, str) else raw_det
+            if not isinstance(det, dict) or not det.get('status'):
+                continue
+            if share_id is not None and str(det.get('share_id')) != str(share_id):
+                continue
+            if ride_id is not None and str(det.get('ride_id')) != str(ride_id):
+                continue
+            c_name = str(det.get('contact') or 'Emergency Contact').strip()
+            c_status = str(det.get('status')).strip()
+            dedup_key = (c_name.lower(), c_status.lower())
+            if dedup_key in seen:
+                continue
+            seen.add(dedup_key)
+            responses.append({
+                "name": c_name,
+                "status": c_status,
+                "time": ev['ts']
+            })
+            if len(responses) >= limit:
+                break
+        except Exception:
+            pass
+    return responses

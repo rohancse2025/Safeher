@@ -166,10 +166,18 @@ SafeHer.router = (function() {
       SafeHer.helpRights.render();
     }
 
-    if (hooks[id]) hooks[id]();
+    if (hooks[id] && hooks[id].length) {
+      hooks[id].forEach(function(fn) {
+        try { fn(); } catch(e) { console.error('[Router onShow error]', id, e); }
+      });
+    }
   }
 
-  function onShow(id, fn) { hooks[id] = fn; }
+  function onShow(id, fn) {
+    if (typeof fn !== 'function') return;
+    if (!hooks[id]) hooks[id] = [];
+    if (hooks[id].indexOf(fn) === -1) hooks[id].push(fn);
+  }
   function getCurrent()   { return current; }
 
   return { go: go, onShow: onShow, getCurrent: getCurrent };

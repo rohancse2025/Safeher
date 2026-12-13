@@ -30,6 +30,8 @@
       padding: 16px;
       font-family: 'Poppins', sans-serif;
       min-height: 100vh;
+      max-width: 100vw;
+      overflow-x: hidden;
       box-sizing: border-box;
       color: var(--color-text-main);
     }
@@ -38,6 +40,12 @@
       width: 100%;
       max-width: 1100px;
       margin: 0 auto;
+      overflow-x: hidden;
+    }
+    .admin-card {
+      max-width: 100%;
+      overflow-x: hidden;
+      box-sizing: border-box;
     }
 
     /* Header */
@@ -943,6 +951,45 @@
         </section>
       </div>
 
+      <!-- Community Safety Reports Moderation Queue -->
+      <section class="admin-card" style="margin-top: 20px;">
+        <div style="display: flex; align-items: center; justify-content: space-between; margin-bottom: 12px; flex-wrap: wrap; gap: 8px;">
+          <h2 class="admin-card-title" style="margin: 0;">
+            <span class="material-symbols-rounded" style="color: var(--color-crimson);">flag</span>
+            Community Safety Report Moderation
+          </h2>
+          <div style="display: flex; gap: 6px; align-items: center;">
+            <select id="admin-sr-filter" class="admin-input" style="padding: 5px 8px; font-size: 12px; width: auto;" onchange="loadAdminSafetyReports()">
+              <option value="needs_review">Needs Review / Disputed</option>
+              <option value="active">Active</option>
+              <option value="expired">Expired</option>
+              <option value="resolved">Resolved</option>
+              <option value="hidden">Hidden / Rejected</option>
+            </select>
+            <button type="button" class="btn-admin btn-outline-crimson" onclick="loadAdminSafetyReports()">
+              <span class="material-symbols-rounded" style="font-size: 16px;">sync</span>Refresh
+            </button>
+          </div>
+        </div>
+        <div class="table-wrap">
+          <table class="plain-table">
+            <thead>
+              <tr>
+                <th>ID</th>
+                <th>Area &amp; Precision</th>
+                <th>Category / Details</th>
+                <th>Confirm / Flags</th>
+                <th>Status</th>
+                <th>Actions</th>
+              </tr>
+            </thead>
+            <tbody id="admin-safety-reports-tbody">
+              <tr><td colspan="6" class="empty-state">Loading safety reports...</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+
       <!-- Collapsible System Logs Viewer -->
       <section class="admin-card" style="margin-top: 20px;">
         <div style="display: flex; align-items: center; justify-content: space-between; margin-bottom: 12px; flex-wrap: wrap; gap: 8px;">
@@ -959,7 +1006,7 @@
     </div>
   </div>
 
-  <script src="./js/config.js"></script>
+  <script src="./js/config.js?v=101"></script>
   <script>
     (function() {
       var STORAGE_KEY = 'safeher_admin_key';
@@ -1099,6 +1146,7 @@
             showDashboard();
             applyStatsData(res.json.data);
             loadVolunteers();
+            loadAdminSafetyReports();
             loadSystemLogs();
           }
         }).catch(function(err) {
@@ -1121,6 +1169,7 @@
         } else {
           loadVolunteers();
         }
+        loadAdminSafetyReports();
         loadSystemLogs();
       };
 
@@ -1838,6 +1887,61 @@
       }
       window.reloadPacketAuditTrail = reloadPacketAuditTrail;
 
+      // --- COMMUNITY SAFETY REPORTS MODERATION ---
+      function loadAdminSafetyReports() {
+        var tbody = document.getElementById('admin-safety-reports-tbody');
+        var filterEl = document.getElementById('admin-sr-filter');
+        if (!tbody) return;
+        var st = filterEl ? filterEl.value : 'needs_review';
+        adminFetch('/api/admin/safety-reports?status=' + encodeURIComponent(st)).then(function(res) {
+          if (!res.ok || !res.json.ok) {
+            tbody.innerHTML = '<tr><td colspan="6" class="empty-state">Failed loading reports</td></tr>';
+            return;
+          }
+          var rows = res.json.data || [];
+          if (rows.length === 0) {
+            tbody.innerHTML = '<tr><td colspan="6" class="empty-state">No community safety reports in this filter.</td></tr>';
+            return;
+          }
+          tbody.innerHTML = rows.map(function(r) {
+            var badgeTxt = (r.status === 'active' ? (r.verification_status || 'unverified') : r.status);
+            var desc = r.description ? ('<div style="font-size:11px;color:#555;margin-top:2px;">' + escapeHtml(r.description) + '</div>') : '';
+            return '<tr>' +
+              '<td>#' + r.id + '</td>' +
+              '<td><strong>' + escapeHtml(r.area_name || 'Area') + '</strong><div style="font-size:11px;color:#666;">' + escapeHtml(r.location_precision || 'approximate') + '</div></td>' +
+              '<td><strong>' + escapeHtml(r.category) + '</strong> (Sev ' + (r.severity || 3) + '/5)' + desc + '</td>' +
+              '<td>👍 ' + (r.confirmations || 1) + ' • ⚑ ' + (r.flags_count || 0) + '</td>' +
+              '<td><span class="badge">' + escapeHtml(badgeTxt) + '</span></td>' +
+              '<td style="display:flex;gap:4px;flex-wrap:wrap;">' +
+                '<button type="button" class="btn-admin btn-success" style="padding:4px 8px;font-size:11px;" onclick="moderateSafetyReport(' + r.id + ',\'verify_concern\')">Verify</button>' +
+                '<button type="button" class="btn-admin btn-neutral" style="padding:4px 8px;font-size:11px;" onclick="moderateSafetyReport(' + r.id + ',\'mark_resolved\')">Resolve</button>' +
+                '<button type="button" class="btn-admin btn-danger" style="padding:4px 8px;font-size:11px;" onclick="moderateSafetyReport(' + r.id + ',\'reject_abuse\')">Hide</button>' +
+              '</td>' +
+            '</tr>';
+          }).join('');
+        }).catch(function() {
+          tbody.innerHTML = '<tr><td colspan="6" class="empty-state">Unable to load safety reports</td></tr>';
+        });
+      }
+      window.loadAdminSafetyReports = loadAdminSafetyReports;
+
+      function moderateSafetyReport(reportId, action) {
+        adminFetch('/api/admin/safety-reports/' + reportId + '/moderate', {
+          method: 'POST',
+          body: JSON.stringify({ action: action })
+        }).then(function(res) {
+          if (res.ok && res.json.ok) {
+            showBanner('Report #' + reportId + ' updated (' + action + ').', false);
+            loadAdminSafetyReports();
+          } else {
+            showBanner((res.json && res.json.error) || 'Failed to update report', true);
+          }
+        }).catch(function(err) {
+          showBanner('Moderation error: ' + err.message, true);
+        });
+      }
+      window.moderateSafetyReport = moderateSafetyReport;
+
       // --- SYSTEM LOGS VIEWER ---
       function loadSystemLogs() {
         var logsEl = document.getElementById('admin-logs-viewer');
@@ -1869,6 +1973,7 @@
             showDashboard();
             applyStatsData(res.json.data);
             loadVolunteers();
+            loadAdminSafetyReports();
             loadSystemLogs();
           } else {
             logoutAdmin();

@@ -1141,3 +1141,134 @@ def quick_approve_volunteer(volunteer_id):
             "message": f"Volunteer #{volunteer_id} quick-approved successfully!"
         }
     }), 200
+
+
+# ─── Community Safety Report Moderation Routes ──────────────────
+VALID_REPORT_MOD_ACTIONS = {'verify_concern', 'mark_resolved', 'reject_abuse', 'expire_now'}
+
+
+@admin_bp.route('/api/admin/safety-reports', methods=['GET'])
+@admin_required
+def admin_list_safety_reports():
+    """List community safety reports for human moderator review."""
+    status_q = (request.args.get('status') or 'needs_review').strip().lower()
+    conn = get_db()
+    cursor = conn.cursor()
+
+    # Keep expired rows synced
+    cursor.execute('''
+        UPDATE safety_reports
+        SET status = 'expired'
+        WHERE status = 'active' AND expires_at IS NOT NULL AND datetime(expires_at) <= datetime('now');
+    ''')
+    conn.commit()
+
+    if status_q == 'needs_review':
+        cursor.execute('''
+            SELECT id, public_lat, public_lng, location_precision, area_name, category,
+                   severity, description, supporting_context, is_anonymous, time_of_day,
+                   incident_at, expires_at, confirmations, flags_count, status,
+                   verification_status, reviewer_name, reviewed_at, review_note, created_at
+            FROM safety_reports
+            WHERE status = 'active' AND verification_status IN ('unverified', 'disputed')
+            ORDER BY flags_count DESC, confirmations DESC, created_at DESC
+            LIMIT 100;
+        ''')
+    elif status_q in ('active', 'expired', 'resolved', 'hidden'):
+        cursor.execute('''
+            SELECT id, public_lat, public_lng, location_precision, area_name, category,
+                   severity, description, supporting_context, is_anonymous, time_of_day,
+                   incident_at, expires_at, confirmations, flags_count, status,
+                   verification_status, reviewer_name, reviewed_at, review_note, created_at
+            FROM safety_reports
+            WHERE status = ?
+            ORDER BY created_at DESC
+            LIMIT 100;
+        ''', (status_q,))
+    else:
+        cursor.execute('''
+            SELECT id, public_lat, public_lng, location_precision, area_name, category,
+                   severity, description, supporting_context, is_anonymous, time_of_day,
+                   incident_at, expires_at, confirmations, flags_count, status,
+                   verification_status, reviewer_name, reviewed_at, review_note, created_at
+            FROM safety_reports
+            ORDER BY created_at DESC
+            LIMIT 100;
+        ''')
+
+    rows = [dict(r) for r in cursor.fetchall()]
+    conn.close()
+    return jsonify({"ok": True, "data": rows}), 200
+
+
+@admin_bp.route('/api/admin/safety-reports/<int:report_id>/moderate', methods=['POST'])
+@admin_required
+def admin_moderate_safety_report(report_id):
+    """Moderate a community safety report with immutable audit trail."""
+    reviewer = getattr(g, 'admin_reviewer', 'Admin')
+    data = request.get_json(silent=True) or {}
+    action = str(data.get('action') or '').strip().lower()
+    note = str(data.get('note') or '').strip()[:300]
+
+    if action not in VALID_REPORT_MOD_ACTIONS:
+        return jsonify({"ok": False, "error": "Invalid moderation action"}), 400
+
+    conn = get_db()
+    cursor = conn.cursor()
+    cursor.execute("SELECT id, status, verification_status FROM safety_reports WHERE id = ?;", (report_id,))
+    row = cursor.fetchone()
+    if not row:
+        conn.close()
+        return jsonify({"ok": False, "error": "Safety report not found"}), 404
+
+    if action == 'verify_concern':
+        cursor.execute('''
+            UPDATE safety_reports
+            SET status = 'active',
+                verification_status = 'reviewed',
+                reviewer_name = ?,
+                reviewed_at = CURRENT_TIMESTAMP,
+                review_note = ?
+            WHERE id = ?;
+        ''', (reviewer, note or 'Reviewed safety concern', report_id))
+    elif action == 'mark_resolved':
+        cursor.execute('''
+            UPDATE safety_reports
+            SET status = 'resolved',
+                reviewer_name = ?,
+                reviewed_at = CURRENT_TIMESTAMP,
+                review_note = ?
+            WHERE id = ?;
+        ''', (reviewer, note or 'Marked resolved by moderator', report_id))
+    elif action == 'expire_now':
+        cursor.execute('''
+            UPDATE safety_reports
+            SET status = 'expired',
+                reviewer_name = ?,
+                reviewed_at = CURRENT_TIMESTAMP,
+                review_note = ?
+            WHERE id = ?;
+        ''', (reviewer, note or 'Expired by moderator', report_id))
+    elif action == 'reject_abuse':
+        cursor.execute('''
+            UPDATE safety_reports
+            SET status = 'hidden',
+                reviewer_name = ?,
+                reviewed_at = CURRENT_TIMESTAMP,
+                review_note = ?
+            WHERE id = ?;
+        ''', (reviewer, note or 'Removed for policy/spam violation', report_id))
+
+    cursor.execute('''
+        INSERT INTO safety_report_moderations (report_id, reviewer, action, note)
+        VALUES (?, ?, ?, ?);
+    ''', (report_id, reviewer, action, note))
+    conn.commit()
+
+    cursor.execute('''
+        SELECT id, area_name, category, status, verification_status, reviewer_name, reviewed_at
+        FROM safety_reports WHERE id = ?;
+    ''', (report_id,))
+    updated = dict(cursor.fetchone())
+    conn.close()
+    return jsonify({"ok": True, "data": updated}), 200

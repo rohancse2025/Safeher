@@ -469,6 +469,13 @@ SafeHer.api = (function() {
       setToken(null);
 
       SafeHer.storage.remove('user');
+      SafeHer.storage.remove('volunteer_profile');
+      SafeHer.storage.remove('active_sos');
+      try {
+        localStorage.removeItem('safeher_volunteer_profile');
+        localStorage.removeItem('safeher_volunteer_alerts_cache');
+        localStorage.removeItem('safeher_silent_sos_active');
+      } catch(e) {}
 
     },
 
@@ -1812,9 +1819,13 @@ SafeHer.api = (function() {
 
               mode: alertData.mode || 'normal',
 
-              lat: alertData.lat || 12.9716,
+              lat: (alertData.locationAvailable === false) ? null : (alertData.lat !== undefined ? alertData.lat : null),
 
-              lng: alertData.lng || 77.5946,
+              lng: (alertData.locationAvailable === false) ? null : (alertData.lng !== undefined ? alertData.lng : null),
+
+              location_available: (alertData.locationAvailable !== false),
+
+              client_request_id: alertData.clientRequestId || ('sos_' + alertData.id),
 
               note: alertData.note || '',
 
@@ -1822,7 +1833,7 @@ SafeHer.api = (function() {
 
               phone: currentUser.phone || '',
 
-              user_name: (currentUser.name && currentUser.name !== 'SafeHer User') ? currentUser.name : 'Rohan P',
+              user_name: (currentUser.name && currentUser.name !== 'SafeHer User') ? currentUser.name : 'SafeHer User',
 
               contacts: (SafeHer.storage && SafeHer.storage.get ? SafeHer.storage.get('contacts') : []) || []
 
@@ -1839,6 +1850,10 @@ SafeHer.api = (function() {
               alertData.shareToken = json.data.share_token;
 
               alertData.notifiedCount = json.data.notified_count;
+
+              alertData.locationAvailable = json.data.location_available;
+
+              alertData.volunteerDispatch = json.data.volunteer_dispatch || null;
 
               SafeHer.storage.set('alerts', all);
 
@@ -2045,6 +2060,20 @@ SafeHer.api = (function() {
 
     },
 
+    getActiveServerAlert: function(callback) {
+      if (!useBackend() || !getToken()) {
+        if (callback) callback(null, null);
+        return;
+      }
+      apiFetch('/api/alerts/active', { method: 'GET', _silent: true })
+        .then(function(json) {
+          if (callback) callback(null, (json && json.data) || null);
+        })
+        .catch(function(err) {
+          if (callback) callback(err ? err.message : 'Failed to load active alert', null);
+        });
+    },
+
 
 
     // ─── Volunteer Network ────────────────────────────────────
@@ -2076,16 +2105,15 @@ SafeHer.api = (function() {
 
       SafeHer.storage.set('volunteer_profile', profile);
 
-
-
       if (useBackend()) {
 
         var user = this.getUser() || {};
-        var volPhone = this._getVolDevicePhone(user);
 
         apiFetch('/api/volunteers/status', {
 
           method: 'POST',
+
+          _silent: true,
 
           body: JSON.stringify({
 
@@ -2095,17 +2123,7 @@ SafeHer.api = (function() {
 
             lng: profile.lng || null,
 
-            note: profile.note || '',
-
-            status: profile.status || 'approved',
-
-            auto_approve: true,
-
-            user_id: user.id || null,
-
-            phone: volPhone,
-
-            name: user.name || 'Community Volunteer'
+            note: profile.note || ''
 
           })
 
@@ -2113,9 +2131,15 @@ SafeHer.api = (function() {
 
           if (json.data) {
 
-            profile.status = json.data.status || profile.status || 'approved';
+            profile.status = json.data.status || profile.status || 'pending';
+
+            profile.isAvailable = !!json.data.available;
+
+            profile.eligibleForAlerts = !!json.data.eligible_for_alerts;
 
             profile.note = json.data.note;
+
+            profile.serverMessage = json.data.message || '';
 
             SafeHer.storage.set('volunteer_profile', profile);
 
@@ -2160,17 +2184,27 @@ SafeHer.api = (function() {
 
               var merged = {
 
-                isAvailable: json.data.available,
+                isAvailable: !!json.data.available,
 
                 lat: json.data.lat,
 
                 lng: json.data.lng,
 
-                status: json.data.status || local.status || 'approved',
+                locationFresh: !!json.data.location_fresh,
 
-                level: json.data.level || local.level || 'trusted',
+                locationAgeMins: json.data.location_age_mins,
 
-                badge: json.data.badge || local.badge || 'Trusted',
+                pushSubscribed: !!json.data.push_subscribed,
+
+                vapidConfigured: !!json.data.vapid_configured,
+
+                searchRadiusKm: json.data.search_radius_km || 5.0,
+
+                status: json.data.status || 'draft',
+
+                level: json.data.level || 'provisional',
+
+                badge: json.data.badge || 'Provisional',
 
                 completed_responses: json.data.completed_responses || 0,
 
@@ -2188,11 +2222,27 @@ SafeHer.api = (function() {
 
             } else {
 
-              // If not registered on server yet, keep local approved state
+              var unregistered = {
 
-              if (local && !local.status) local.status = 'approved';
+                isAvailable: false,
 
-              if (callback) callback(null, local);
+                status: (json.data && json.data.status) || 'not_registered',
+
+                level: 'provisional',
+
+                badge: 'Provisional',
+
+                pushSubscribed: !!(json.data && json.data.push_subscribed),
+
+                vapidConfigured: !!(json.data && json.data.vapid_configured),
+
+                completed_responses: 0
+
+              };
+
+              SafeHer.storage.set('volunteer_profile', unregistered);
+
+              if (callback) callback(null, unregistered);
 
             }
 
@@ -2213,6 +2263,60 @@ SafeHer.api = (function() {
     },
 
 
+
+    getVolunteerRequestsInbox: function(callback) {
+      if (useBackend()) {
+        var query = '';
+        var loc = (this.getLiveLocation) ? this.getLiveLocation() : null;
+        if (!loc && SafeHer.storage && SafeHer.storage.get) {
+          loc = SafeHer.storage.get('last_location');
+        }
+        if (loc && loc.lat && loc.lng) {
+          query = '?lat=' + encodeURIComponent(loc.lat) + '&lng=' + encodeURIComponent(loc.lng);
+        }
+        apiFetch('/api/volunteers/requests' + query, { method: 'GET', _silent: true })
+          .then(function(json) {
+            if (callback) callback(null, json.data || [], json);
+          })
+          .catch(function(err) {
+            if (callback) callback(err.message, [], null);
+          });
+      } else {
+        if (callback) callback(null, [], null);
+      }
+    },
+
+    respondToVolunteerRequest: function(requestId, status, callback) {
+      if (useBackend()) {
+        apiFetch('/api/volunteer-requests/' + requestId + '/respond', {
+          method: 'POST',
+          _silent: true,
+          body: JSON.stringify({ status: status })
+        }).then(function(json) {
+          if (callback) callback(null, json.data);
+        }).catch(function(err) {
+          if (callback) callback(err.message, null);
+        });
+      } else {
+        if (callback) callback('Backend required to respond to requests', null);
+      }
+    },
+
+    completeVolunteerRequest: function(requestId, callback) {
+      if (useBackend()) {
+        apiFetch('/api/volunteer-requests/' + requestId + '/complete', {
+          method: 'POST',
+          _silent: true,
+          body: JSON.stringify({})
+        }).then(function(json) {
+          if (callback) callback(null, json.data);
+        }).catch(function(err) {
+          if (callback) callback(err.message, null);
+        });
+      } else {
+        if (callback) callback('Backend required to complete request', null);
+      }
+    },
 
     getNearbyAlerts: function(callback) {
       if (useBackend()) {

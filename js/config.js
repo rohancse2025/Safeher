@@ -10,7 +10,7 @@ window.SafeHer = window.SafeHer || {};
 
   var defaultApiBase = CLOUD_BACKEND_URL;
   if (isLocalHost) {
-    defaultApiBase = 'http://localhost:5000';
+    defaultApiBase = window.location.protocol + '//' + window.location.hostname + ':5000';
   } else {
     defaultApiBase = CLOUD_BACKEND_URL;
   }
@@ -38,7 +38,7 @@ window.SafeHer = window.SafeHer || {};
   } catch (e) {}
 
   window.SafeHerConfig = {
-    API_BASE: storedApi || CLOUD_BACKEND_URL || defaultApiBase,
+    API_BASE: storedApi || defaultApiBase || CLOUD_BACKEND_URL,
     CLOUD_BACKEND_URL: CLOUD_BACKEND_URL,
     USE_BACKEND: true
   };

@@ -1031,8 +1031,11 @@ SafeHer.ride = (function() {
 
 
     var rideId = Date.now();
-
     var shareToken = 'ride_' + rideId + '_' + Math.random().toString(36).substring(2, 8);
+    receivedRideResponses = [];
+    isInitialRideResponsePoll = true;
+    try { localStorage.removeItem('safeher_response_update'); } catch(e) {}
+    renderRideContactResponses();
 
 
 
@@ -1609,7 +1612,33 @@ SafeHer.ride = (function() {
   // ─── Overdue Monitoring & "Are you OK?" Check ──────────────
 
   var receivedRideResponses = [];
+  var isInitialRideResponsePoll = true;
   var lastRideResponsesPollTime = 0;
+
+  function parseRideRespTime(t) {
+    if (!t) return Date.now();
+    if (typeof t === 'number') return t;
+    if (typeof t === 'string') {
+      var normalized = t.indexOf('T') === -1 ? t.replace(/-/g, '/') : t;
+      var parsed = new Date(normalized).getTime();
+      return isNaN(parsed) ? Date.now() : parsed;
+    }
+    return Date.now();
+  }
+
+  function isRideTokenMatch(tok) {
+    if (!tok || !activeRide || activeRide.status !== 'active') return false;
+    if (activeRide.shareToken && String(activeRide.shareToken) === String(tok)) return true;
+    if (activeRide.token && String(activeRide.token) === String(tok)) return true;
+    if (Array.isArray(activeRide.tokens)) {
+      for (var i = 0; i < activeRide.tokens.length; i++) {
+        var t = activeRide.tokens[i];
+        var val = (t && t.token) ? t.token : ((t && t.track_url && String(t.track_url).split('t=')[1]) || '');
+        if (val && String(val) === String(tok)) return true;
+      }
+    }
+    return false;
+  }
 
   function checkRideResponses() {
     if (!activeRide || activeRide.status !== 'active') return;
@@ -1618,8 +1647,8 @@ SafeHer.ride = (function() {
       var raw = localStorage.getItem('safeher_response_update');
       if (raw) {
         var parsed = JSON.parse(raw);
-        if (parsed && parsed.status && (Date.now() - parsed.time < 3600000)) {
-          addRideResponseItem(parsed);
+        if (parsed && parsed.status && isRideTokenMatch(parsed.token)) {
+          addRideResponseItem(parsed, false);
         }
       }
     } catch(e) {}
@@ -1644,8 +1673,9 @@ SafeHer.ride = (function() {
           .then(function(json) {
             if (json && json.ok && json.data && json.data.contact_responses) {
               json.data.contact_responses.forEach(function(r) {
-                addRideResponseItem(r);
+                addRideResponseItem(r, isInitialRideResponsePoll);
               });
+              isInitialRideResponsePoll = false;
             }
           })
           .catch(function() {});
@@ -1660,31 +1690,34 @@ SafeHer.ride = (function() {
         .then(function(json) {
           if (json && json.ok && json.data && json.data.contact_responses) {
             json.data.contact_responses.forEach(function(r) {
-              addRideResponseItem(r);
+              addRideResponseItem(r, isInitialRideResponsePoll);
             });
+            isInitialRideResponsePoll = false;
           }
         })
         .catch(function() {});
     }
   }
 
-  function addRideResponseItem(resp) {
-    var exists = false;
-    var respTime = resp.time || resp.timestamp || Date.now();
+  function addRideResponseItem(resp, suppressToast) {
+    if (!resp || !resp.status) return;
+    var rName = String(resp.name || resp.contact || 'Emergency Contact').trim();
+    var rStatus = String(resp.status).trim().toLowerCase();
+    var respTime = parseRideRespTime(resp.time || resp.timestamp);
     for (var i = 0; i < receivedRideResponses.length; i++) {
-      if (receivedRideResponses[i].status === resp.status && Math.abs(receivedRideResponses[i].time - respTime) < 5000) {
-        exists = true;
-        break;
+      if (receivedRideResponses[i].name.toLowerCase() === rName.toLowerCase() &&
+          receivedRideResponses[i].status.toLowerCase() === rStatus) {
+        return;
       }
     }
-    if (!exists) {
-      receivedRideResponses.unshift({
-        name: resp.name || resp.contact || 'Emergency Contact',
-        status: resp.status,
-        time: respTime
-      });
-      renderRideContactResponses();
+    receivedRideResponses.unshift({
+      name: rName,
+      status: rStatus,
+      time: respTime
+    });
+    renderRideContactResponses();
 
+    if (!suppressToast) {
       var statusLabels = {
         'watching': '👀 Watching your live ride',
         'called': '📞 Called you',
@@ -1693,9 +1726,9 @@ SafeHer.ride = (function() {
         'alerted_police': '🚓 Alerted police',
         'cannot_reach': '⚠️ Cannot reach'
       };
-      var sText = statusLabels[resp.status] || resp.status;
+      var sText = statusLabels[rStatus] || rStatus;
       if (SafeHer.toast) {
-        SafeHer.toast('🔔 ' + (resp.name || 'Contact') + ': ' + sText);
+        SafeHer.toast('🔔 ' + rName + ': ' + sText);
       }
       if (navigator.vibrate) {
         navigator.vibrate([150, 100, 150]);
@@ -1752,8 +1785,8 @@ SafeHer.ride = (function() {
     if (window.BroadcastChannel) {
       var rideBc = new BroadcastChannel('safeher_cross_tab');
       rideBc.onmessage = function(ev) {
-        if (ev && ev.data && ev.data.status) {
-          addRideResponseItem(ev.data);
+        if (ev && ev.data && ev.data.status && isRideTokenMatch(ev.data.token)) {
+          addRideResponseItem(ev.data, false);
         }
       };
     }
@@ -1763,8 +1796,8 @@ SafeHer.ride = (function() {
     if (e.key === 'safeher_response_update' && e.newValue) {
       try {
         var parsed = JSON.parse(e.newValue);
-        if (parsed && parsed.status) {
-          addRideResponseItem(parsed);
+        if (parsed && parsed.status && isRideTokenMatch(parsed.token)) {
+          addRideResponseItem(parsed, false);
         }
       } catch(err) {}
     }

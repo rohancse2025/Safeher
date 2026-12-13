@@ -364,27 +364,12 @@ def update_ride_position(ride_id):
     ''', (lat, lng, real_ride_id))
     conn.commit()
 
-    # Query contact responses for this ride session
-    cursor.execute('''
-        SELECT detail_json, ts FROM incident_events
-        WHERE user_id = ? AND type = 'contact_responded' AND ts >= datetime('now', '-2 hours')
-        ORDER BY id DESC LIMIT 10;
-    ''', (row['user_id'],))
-    ev_rows = cursor.fetchall()
-    responses = []
-    import json as py_json
-    for ev in ev_rows:
-        try:
-            raw_det = ev['detail_json']
-            det = py_json.loads(raw_det) if isinstance(raw_det, str) else raw_det
-            if isinstance(det, dict) and det.get('status'):
-                responses.append({
-                    "name": det.get('contact') or 'Contact',
-                    "status": det.get('status'),
-                    "time": ev['ts']
-                })
-        except Exception:
-            pass
+    # Query contact responses strictly for this ride session
+    try:
+        from services.events import get_session_contact_responses
+        responses = get_session_contact_responses(cursor, user_id=row['user_id'], ride_id=real_ride_id)
+    except Exception:
+        responses = []
 
     conn.close()
 
@@ -524,27 +509,12 @@ def get_active_ride():
     ''', (row['id'],))
     c_rows = cursor.fetchall()
 
-    # Query contact responses for this ride session
-    cursor.execute('''
-        SELECT detail_json, ts FROM incident_events
-        WHERE user_id = ? AND type = 'contact_responded' AND ts >= datetime('now', '-2 hours')
-        ORDER BY id DESC LIMIT 10;
-    ''', (user['id'],))
-    ev_rows = cursor.fetchall()
-    responses = []
-    import json as py_json
-    for ev in ev_rows:
-        try:
-            raw_det = ev['detail_json']
-            det = py_json.loads(raw_det) if isinstance(raw_det, str) else raw_det
-            if isinstance(det, dict) and det.get('status'):
-                responses.append({
-                    "name": det.get('contact') or 'Contact',
-                    "status": det.get('status'),
-                    "time": ev['ts']
-                })
-        except Exception:
-            pass
+    # Query contact responses strictly for this ride session
+    try:
+        from services.events import get_session_contact_responses
+        responses = get_session_contact_responses(cursor, user_id=user['id'], ride_id=row['id'])
+    except Exception:
+        responses = []
 
     conn.close()
 

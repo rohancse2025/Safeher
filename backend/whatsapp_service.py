@@ -54,9 +54,16 @@ def send_whatsapp(to_phone, message_text):
     if not normalized:
         return False, "Invalid phone number"
 
+    # Never burn live WhatsApp quota or spam real phones during automated tests
+    if os.getenv('TESTING', '').strip().lower() == 'true' and os.getenv('ALLOW_LIVE_WHATSAPP_IN_TEST', '').strip().lower() != 'true':
+        app_logger.info(f"[WHATSAPP TESTING SKIP] to={mask_phone(normalized)} body_preview={message_text[:60]}...")
+        return True, "testing_skipped"
+
+    provider_errors = []
+
     # ─── Option 1: Green-API (WhatsApp QR Linked Devices) ───────
-    green_id = (os.getenv('GREEN_API_ID_INSTANCE') or os.getenv('idInstance') or '710722792283').strip()
-    green_token = (os.getenv('GREEN_API_TOKEN_INSTANCE') or os.getenv('apiTokenInstance') or '91404fbc7c814f549f0cd6b1cc741a9a6d841e05734f4aaeb7').strip()
+    green_id = (os.getenv('GREEN_API_ID_INSTANCE') or os.getenv('idInstance') or '').strip()
+    green_token = (os.getenv('GREEN_API_TOKEN_INSTANCE') or os.getenv('apiTokenInstance') or '').strip()
     green_host = (os.getenv('GREEN_API_HOST_URL') or os.getenv('hostUrl') or '').strip().rstrip('/')
     if not green_host and green_id:
         cluster = green_id[:4]
@@ -79,9 +86,13 @@ def send_whatsapp(to_phone, message_text):
             if resp.status_code in (200, 201):
                 app_logger.info(f"[GREEN-API WHATSAPP DELIVERED] to={mask_phone(normalized)}")
                 return True, None
+            err_msg = f"Green-API error {resp.status_code}: {resp.text}"
             app_logger.warning(f"[GREEN-API WHATSAPP FAILED] to={mask_phone(normalized)} code={resp.status_code}: {resp.text}")
+            provider_errors.append(err_msg)
         except Exception as e:
+            err_msg = f"Green-API exception: {e}"
             app_logger.warning(f"[GREEN-API EXCEPTION] to={mask_phone(normalized)}: {e}")
+            provider_errors.append(err_msg)
 
     # ─── Option 2: Twilio WhatsApp REST API ───────────────────
     twilio_sid = os.getenv('TWILIO_ACCOUNT_SID', '').strip()
@@ -101,11 +112,11 @@ def send_whatsapp(to_phone, message_text):
             resp = requests.post(url, data=payload, auth=(twilio_sid, twilio_token), timeout=15)
             if resp.status_code in (200, 201):
                 return True, None
-            return False, f"Twilio WhatsApp error {resp.status_code}: {resp.text}"
+            provider_errors.append(f"Twilio WhatsApp error {resp.status_code}: {resp.text}")
         except Exception as e:
-            return False, f"Twilio request exception: {str(e)}"
+            provider_errors.append(f"Twilio request exception: {str(e)}")
 
-    # ─── Option 2: Meta WhatsApp Cloud API ─────────────────────
+    # ─── Option 3: Meta WhatsApp Cloud API ─────────────────────
     meta_token = os.getenv('WHATSAPP_API_TOKEN', '').strip()
     meta_phone_id = os.getenv('WHATSAPP_PHONE_NUMBER_ID', '').strip()
 
@@ -125,15 +136,15 @@ def send_whatsapp(to_phone, message_text):
             resp = requests.post(url, json=payload, headers=headers, timeout=15)
             if resp.status_code in (200, 201):
                 return True, None
-            return False, f"Meta WhatsApp error {resp.status_code}: {resp.text}"
+            provider_errors.append(f"Meta WhatsApp error {resp.status_code}: {resp.text}")
         except Exception as e:
-            return False, f"Meta WhatsApp exception: {str(e)}"
+            provider_errors.append(f"Meta WhatsApp exception: {str(e)}")
 
-    # ─── Option 3: CallMeBot Free API ──────────────────────────
+    # ─── Option 4: CallMeBot Free API ──────────────────────────
     callmebot_key = os.getenv('CALLMEBOT_API_KEY', '').strip()
     if callmebot_key:
         try:
-            url = f"https://api.callmebot.com/whatsapp.php"
+            url = "https://api.callmebot.com/whatsapp.php"
             params = {
                 'phone': normalized.lstrip('+'),
                 'text': message_text,
@@ -142,16 +153,19 @@ def send_whatsapp(to_phone, message_text):
             resp = requests.get(url, params=params, timeout=15)
             if resp.status_code == 200:
                 return True, None
-            return False, f"CallMeBot error {resp.status_code}: {resp.text}"
+            provider_errors.append(f"CallMeBot error {resp.status_code}: {resp.text}")
         except Exception as e:
-            return False, f"CallMeBot exception: {str(e)}"
+            provider_errors.append(f"CallMeBot exception: {str(e)}")
 
-    # ─── Option 4: Simulation & Logging ────────────────────────
-    # When external credentials are not set, log the simulated dispatch cleanly without crashing
+    # If a provider was configured and failed, report failure honestly instead of faking simulation
+    if provider_errors:
+        return False, " | ".join(provider_errors)
+
+    # ─── Option 5: Unconfigured Simulation & Logging ───────────
     app_logger.info(
         f"[WHATSAPP DISPATCH SIMULATED] to={mask_phone(normalized)}, "
         f"body_preview={message_text[:60]}... "
-        f"(Add TWILIO_ACCOUNT_SID and TWILIO_AUTH_TOKEN in backend/.env for live delivery)"
+        f"(Set idInstance/apiTokenInstance or TWILIO_ACCOUNT_SID/TWILIO_AUTH_TOKEN in backend/.env)"
     )
     return True, "simulated"
 

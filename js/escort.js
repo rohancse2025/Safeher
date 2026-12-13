@@ -2025,6 +2025,7 @@ SafeHer.escort = (function() {
 
 
     SafeHer.api.createEscort(payload, function(err, result) {
+      resetEscortResponses();
 
       if (startBtn) {
 
@@ -2573,6 +2574,39 @@ SafeHer.escort = (function() {
 
   // ─── Contact Responses Tracking in Escort Mode ─────────────
   var receivedEscortResponses = [];
+  var isInitialEscortResponsePoll = true;
+
+  function parseEscortRespTime(t) {
+    if (!t) return Date.now();
+    if (typeof t === 'number') return t;
+    if (typeof t === 'string') {
+      var normalized = t.indexOf('T') === -1 ? t.replace(/-/g, '/') : t;
+      var parsed = new Date(normalized).getTime();
+      return isNaN(parsed) ? Date.now() : parsed;
+    }
+    return Date.now();
+  }
+
+  function isEscortTokenMatch(tok) {
+    if (!tok || !activeEscort) return false;
+    if (activeEscort.token && String(activeEscort.token) === String(tok)) return true;
+    if (activeEscort.share_token && String(activeEscort.share_token) === String(tok)) return true;
+    if (activeEscort.tokens && typeof activeEscort.tokens === 'object') {
+      var vals = Array.isArray(activeEscort.tokens) ? activeEscort.tokens : Object.values(activeEscort.tokens);
+      for (var i = 0; i < vals.length; i++) {
+        var v = (vals[i] && vals[i].token) ? vals[i].token : vals[i];
+        if (v && String(v) === String(tok)) return true;
+      }
+    }
+    return false;
+  }
+
+  function resetEscortResponses() {
+    receivedEscortResponses = [];
+    isInitialEscortResponsePoll = true;
+    try { localStorage.removeItem('safeher_response_update'); } catch(e) {}
+    renderEscortContactResponses();
+  }
 
   function checkEscortResponses() {
     if (!activeEscort) return;
@@ -2581,8 +2615,8 @@ SafeHer.escort = (function() {
       var raw = localStorage.getItem('safeher_response_update');
       if (raw) {
         var parsed = JSON.parse(raw);
-        if (parsed && parsed.status && (Date.now() - parsed.time < 3600000)) {
-          addEscortResponseItem(parsed);
+        if (parsed && parsed.status && isEscortTokenMatch(parsed.token)) {
+          addEscortResponseItem(parsed, false);
         }
       }
     } catch(e) {}
@@ -2610,8 +2644,9 @@ SafeHer.escort = (function() {
           .then(function(json) {
             if (json && json.ok && json.data && json.data.contact_responses) {
               json.data.contact_responses.forEach(function(r) {
-                addEscortResponseItem(r);
+                addEscortResponseItem(r, isInitialEscortResponsePoll);
               });
+              isInitialEscortResponsePoll = false;
             }
           })
           .catch(function() {});
@@ -2627,8 +2662,9 @@ SafeHer.escort = (function() {
         .then(function(json) {
           if (json && json.ok && json.data && json.data.contact_responses) {
             json.data.contact_responses.forEach(function(r) {
-              addEscortResponseItem(r);
+              addEscortResponseItem(r, isInitialEscortResponsePoll);
             });
+            isInitialEscortResponsePoll = false;
           }
         })
         .catch(function() {});
@@ -2639,8 +2675,8 @@ SafeHer.escort = (function() {
     if (window.BroadcastChannel) {
       var escBc = new BroadcastChannel('safeher_cross_tab');
       escBc.onmessage = function(ev) {
-        if (ev && ev.data && ev.data.status) {
-          addEscortResponseItem(ev.data);
+        if (ev && ev.data && ev.data.status && isEscortTokenMatch(ev.data.token)) {
+          addEscortResponseItem(ev.data, false);
         }
       };
     }
@@ -2650,30 +2686,32 @@ SafeHer.escort = (function() {
     if (e.key === 'safeher_response_update' && e.newValue) {
       try {
         var parsed = JSON.parse(e.newValue);
-        if (parsed && parsed.status) {
-          addEscortResponseItem(parsed);
+        if (parsed && parsed.status && isEscortTokenMatch(parsed.token)) {
+          addEscortResponseItem(parsed, false);
         }
       } catch(err) {}
     }
   });
 
-  function addEscortResponseItem(resp) {
-    var exists = false;
-    var respTime = resp.time || resp.timestamp || Date.now();
+  function addEscortResponseItem(resp, suppressToast) {
+    if (!resp || !resp.status) return;
+    var rName = String(resp.name || resp.contact || 'Emergency Contact').trim();
+    var rStatus = String(resp.status).trim().toLowerCase();
+    var respTime = parseEscortRespTime(resp.time || resp.timestamp);
     for (var i = 0; i < receivedEscortResponses.length; i++) {
-      if (receivedEscortResponses[i].status === resp.status && Math.abs(receivedEscortResponses[i].time - respTime) < 5000) {
-        exists = true;
-        break;
+      if (receivedEscortResponses[i].name.toLowerCase() === rName.toLowerCase() &&
+          receivedEscortResponses[i].status.toLowerCase() === rStatus) {
+        return;
       }
     }
-    if (!exists) {
-      receivedEscortResponses.unshift({
-        name: resp.name || resp.contact || 'Emergency Contact',
-        status: resp.status,
-        time: respTime
-      });
-      renderEscortContactResponses();
+    receivedEscortResponses.unshift({
+      name: rName,
+      status: rStatus,
+      time: respTime
+    });
+    renderEscortContactResponses();
 
+    if (!suppressToast) {
       var statusLabels = {
         'watching': '👀 Watching your live trip',
         'called': '📞 Called you',
@@ -2681,9 +2719,9 @@ SafeHer.escort = (function() {
         'safe_with_me': '✅ Safe with me / Reached',
         'alerted_police': '🚓 Alerted police'
       };
-      var sText = statusLabels[resp.status] || resp.status;
+      var sText = statusLabels[rStatus] || rStatus;
       if (SafeHer.toast) {
-        SafeHer.toast('🔔 ' + (resp.name || 'Contact') + ': ' + sText);
+        SafeHer.toast('🔔 ' + rName + ': ' + sText);
       }
       if (navigator.vibrate) {
         navigator.vibrate([150, 100, 150]);
@@ -2735,19 +2773,6 @@ SafeHer.escort = (function() {
     }
     list.innerHTML = html;
   }
-
-  try {
-    if (window.BroadcastChannel) {
-      var bcEscort = new BroadcastChannel('safeher_cross_tab');
-      bcEscort.onmessage = function(ev) {
-        if (ev && ev.data && ev.data.status) {
-          addEscortResponseItem(ev.data);
-        }
-      };
-    }
-  } catch(e) {}
-
-
 
   function updateActiveUserMarker(lat, lng) {
 
@@ -4159,6 +4184,72 @@ SafeHer.escort = (function() {
 
 
   // ─── Open Screen Entrypoint & Auto-Resume from Storage ──────
+  var pendingSafeRoutePrefill = null;
+
+  function applyPendingSafeRoutePrefill() {
+    if (!pendingSafeRoutePrefill) return;
+    var pf = pendingSafeRoutePrefill;
+    pendingSafeRoutePrefill = null;
+    if (activeEscort || !pf.dest) return;
+
+    currentDest = { lat: parseFloat(pf.dest.lat), lng: parseFloat(pf.dest.lng), name: pf.dest.name || 'Destination' };
+    currentRoutePoints = Array.isArray(pf.points) ? pf.points.slice() : [];
+    if (pf.travelMode) {
+      currentTravelMode = pf.travelMode;
+      userOverrodeMode = true;
+    }
+
+    var destInput = document.getElementById('escort-dest-input');
+    if (destInput) destInput.value = currentDest.name;
+
+    var modeWrap = document.getElementById('escort-travel-mode-wrap');
+    if (modeWrap) modeWrap.style.display = 'block';
+    ['driving', 'walking', 'transit'].forEach(function(m) {
+      var btn = document.getElementById('escort-mode-' + m);
+      if (btn) btn.classList.toggle('active', m === currentTravelMode);
+    });
+
+    var distM = pf.distance_m || haversineDistM(userOrigin.lat, userOrigin.lng, currentDest.lat, currentDest.lng);
+    var distKm = distM / 1000.0;
+    var durMins = pf.duration_s ? Math.max(3, Math.round(pf.duration_s / 60)) : Math.max(3, Math.round((distKm / 4.8) * 60));
+
+    var distLabel = document.getElementById('escort-route-distance');
+    if (distLabel) distLabel.textContent = distM >= 1000 ? distKm.toFixed(2) + ' km' : Math.round(distM) + ' m';
+
+    var profileLabel = document.getElementById('escort-route-profile-label');
+    if (profileLabel) {
+      profileLabel.textContent = currentTravelMode === 'walking' ? 'Safe Route (Walking ~4.8 km/h)' : 'Safe Route (Auto / Cab ~30 km/h)';
+    }
+
+    var minsInput = document.getElementById('escort-expected-mins');
+    if (minsInput) minsInput.value = durMins;
+
+    var etaText = document.getElementById('escort-route-eta-text');
+    if (etaText) {
+      var etaTime = new Date(Date.now() + durMins * 60000);
+      etaText.textContent = etaTime.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) + ' (' + durMins + ' min)';
+    }
+
+    var infoBox = document.getElementById('escort-route-info');
+    if (infoBox) infoBox.style.display = 'block';
+
+    if (currentRoutePoints.length >= 2) {
+      renderSetupMapRoute(currentRoutePoints);
+    } else {
+      fetchRoute();
+    }
+  }
+
+  function prefillFromSafeRoute(dest, points, travelMode, distanceM, durationS) {
+    pendingSafeRoutePrefill = {
+      dest: dest,
+      points: points,
+      travelMode: travelMode || 'walking',
+      distance_m: distanceM || 0,
+      duration_s: durationS || 0
+    };
+    open();
+  }
 
   function open() {
 
@@ -4253,6 +4344,8 @@ SafeHer.escort = (function() {
         refreshUserOrigin(function() {
 
           initSetupMap();
+
+          setTimeout(applyPendingSafeRoutePrefill, 120);
 
         });
 
@@ -4395,6 +4488,8 @@ SafeHer.escort = (function() {
     init: init,
 
     open: open,
+
+    prefillFromSafeRoute: prefillFromSafeRoute,
 
     switchTravelTab: switchTravelTab,
 

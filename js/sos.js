@@ -111,7 +111,10 @@ SafeHer.sos = (function() {
     el.textContent = 'state:' + currentState + ' taps:' + taps + ' mode:' + currentMode;
   }
 
-  // Tap handling state (pointerdown-only, 80ms debounce, 2s sliding window)
+  // Tap handling state (pointerdown-only, 50ms dedupe, 3.5s multi-tap window, 950ms wait before committing Silent SOS so 5-tap Emergency SOS never gets cut off)
+  var MULTI_TAP_WINDOW_MS = 3500;
+  var SILENT_COMMIT_DELAY_MS = 950;
+  var TAP_DEDUPE_MS = 50;
   var tapTimes = [];
   var silentTapTimes = [];
   var lastTapTimestamp = 0;
@@ -152,11 +155,32 @@ SafeHer.sos = (function() {
       .replace(/'/g, '&#39;');
   }
 
+  function updateCountdownTapHint(count) {
+    var hintEl = document.getElementById('sos-countdown-tap-hint');
+    if (!hintEl) return;
+    if (!count || count <= 1) {
+      hintEl.textContent = 'Tap 3x = Silent SOS · Tap 5x = Siren Emergency';
+      hintEl.style.color = 'rgba(255,255,255,0.78)';
+    } else if (count === 2) {
+      hintEl.textContent = '2 / 5 taps — 1 more for Silent · 3 more for Siren';
+      hintEl.style.color = '#FDE68A';
+    } else if (count === 3) {
+      hintEl.textContent = '3 / 5 Silent SOS ready — keep tapping (2 more) for Siren!';
+      hintEl.style.color = '#FCD34D';
+    } else if (count === 4) {
+      hintEl.textContent = '4 / 5 — tap 1 more time for Siren Emergency!';
+      hintEl.style.color = '#FCA5A5';
+    } else {
+      hintEl.textContent = '5 / 5 — Activating Siren Emergency!';
+      hintEl.style.color = '#FFFFFF';
+    }
+  }
+
   // ─── Mode Detection from Tap Count on Pointerdown ─────────────
   function onSosButtonPointerDown(e) {
     if (e && e.preventDefault) e.preventDefault();
     var now = Date.now();
-    if (now - lastTapTimestamp < 80) return;
+    if (now - lastTapTimestamp < TAP_DEDUPE_MS) return;
     lastTapTimestamp = now;
 
     console.log('[SafeHer SOS] SOS button pointerdown');
@@ -174,7 +198,7 @@ SafeHer.sos = (function() {
     }
     if (e && e.preventDefault) e.preventDefault();
     var now = Date.now();
-    if (now - lastTapTimestamp < 80) return;
+    if (now - lastTapTimestamp < TAP_DEDUPE_MS) return;
     lastTapTimestamp = now;
 
     console.log('[SafeHer SOS] Overlay pointerdown');
@@ -185,16 +209,18 @@ SafeHer.sos = (function() {
     if (currentState !== 'countdown') return;
     var now = Date.now();
     tapTimes.push(now);
-    tapTimes = tapTimes.filter(function(t) { return now - t <= 2000; });
+    tapTimes = tapTimes.filter(function(t) { return now - t <= MULTI_TAP_WINDOW_MS; });
 
     clearTimeout(tapInactivityTimer);
     tapInactivityTimer = setTimeout(function() {
       tapTimes = [];
+      updateCountdownTapHint(1);
       updateDebugOverlay();
-    }, 2000);
+    }, MULTI_TAP_WINDOW_MS);
 
     var count = tapTimes.length;
     console.log('[SafeHer SOS] Countdown tap registered, count =', count);
+    updateCountdownTapHint(count);
     updateDebugOverlay();
 
     if (count >= 5) {
@@ -202,6 +228,7 @@ SafeHer.sos = (function() {
         clearTimeout(silentPendingTimer);
         silentPendingTimer = null;
       }
+      clearTimeout(tapInactivityTimer);
       tapTimes = [];
       if (countdownInterval) {
         clearInterval(countdownInterval);
@@ -214,7 +241,7 @@ SafeHer.sos = (function() {
     }
 
     if (count >= 3) {
-      // Pause countdown immediately on 3rd tap, but wait 400ms in case user is tapping towards 5 taps for Emergency Mode
+      // Pause countdown and allow up to SILENT_COMMIT_DELAY_MS per tap so user can reach 5 taps without Silent SOS firing prematurely
       if (countdownInterval) {
         clearInterval(countdownInterval);
         countdownInterval = null;
@@ -224,11 +251,12 @@ SafeHer.sos = (function() {
         silentPendingTimer = null;
       }
       silentPendingTimer = setTimeout(function() {
+        if (currentState !== 'countdown') return;
         tapTimes = [];
         var overlay = document.getElementById('sos-countdown-overlay');
         if (overlay) overlay.classList.remove('active');
         startSilentMode();
-      }, 400);
+      }, SILENT_COMMIT_DELAY_MS);
     }
   }
 
@@ -336,6 +364,7 @@ SafeHer.sos = (function() {
     currentMode = 'normal';
     tapTimes = [Date.now()]; // first tap on the SOS button counts
     countdownSecs = 5;
+    updateCountdownTapHint(1);
 
     var numEl = document.getElementById('sos-countdown-num');
     if (!overlay || !numEl) return;
@@ -410,18 +439,22 @@ SafeHer.sos = (function() {
     }
 
     var savedLoc = (window.SafeHer && SafeHer.getLastLocation) ? SafeHer.getLastLocation() : null;
-    currentLat = (savedLoc && savedLoc.lat) ? savedLoc.lat : BENGALURU_LAT;
-    currentLng = (savedLoc && savedLoc.lng) ? savedLoc.lng : BENGALURU_LNG;
+    var hasLocation = !!(savedLoc && savedLoc.lat && savedLoc.lng);
+    currentLat = hasLocation ? savedLoc.lat : BENGALURU_LAT;
+    currentLng = hasLocation ? savedLoc.lng : BENGALURU_LNG;
 
     var now = new Date();
     currentAlertTime = now.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+    var clientReqId = 'sos_' + currentMode + '_' + Date.now() + '_' + Math.random().toString(36).slice(2, 7);
 
     // Save alert into alert history via api.js immediately (with 3-attempt retry)
     var newAlert = SafeHer.api.addAlert({
       time: currentAlertTime,
       timestamp: Date.now(),
-      lat: currentLat,
-      lng: currentLng,
+      lat: hasLocation ? currentLat : null,
+      lng: hasLocation ? currentLng : null,
+      locationAvailable: hasLocation,
+      clientRequestId: clientReqId,
       mode: currentMode,
       status: 'active'
     }, function(err, created, isOfflineFallback) {
@@ -478,11 +511,18 @@ SafeHer.sos = (function() {
         var active = SafeHer.api && SafeHer.api.getActiveSos ? SafeHer.api.getActiveSos() : null;
         if (active) {
           active.id = created.id;
+          active.locationAvailable = (created.locationAvailable !== undefined) ? created.locationAvailable : hasLocation;
+          active.volunteerDispatch = created.volunteerDispatch || null;
+          if (created.volunteerDispatch) {
+            active.volunteerSearchStatus = created.volunteerDispatch.search_status;
+            active.dispatchedTo = created.volunteerDispatch.requests_created || 0;
+          }
           if (created.shareToken) {
             active.shareToken = created.shareToken;
             currentShareToken = created.shareToken;
           }
           SafeHer.api.setActiveSos(active);
+          updateVolunteerStatusDisplay();
         }
         if (SafeHer.sentinel && typeof SafeHer.sentinel.updateAlertId === 'function') {
           try { SafeHer.sentinel.updateAlertId(created.id, created.shareToken); } catch(e) {}
@@ -497,17 +537,25 @@ SafeHer.sos = (function() {
         id: currentAlertId,
         time: currentAlertTime,
         timestamp: Date.now(),
-        lat: currentLat,
-        lng: currentLng,
+        lat: hasLocation ? currentLat : null,
+        lng: hasLocation ? currentLng : null,
+        locationAvailable: hasLocation,
         mode: currentMode,
         status: 'active',
         volunteersEnRoute: 0,
-        volunteerStatus: 'Waiting for volunteers...'
+        volunteerSearchStatus: hasLocation ? 'searching' : 'obtaining_location',
+        volunteerStatus: hasLocation
+          ? 'SOS activated. Searching for nearby verified volunteers...'
+          : 'Obtaining emergency location & notifying trusted contacts...'
       });
     }
 
     var volunteerSubEl = document.getElementById('sos-status-sub');
-    if (volunteerSubEl) volunteerSubEl.textContent = 'Waiting for volunteers...';
+    if (volunteerSubEl) {
+      volunteerSubEl.textContent = hasLocation
+        ? 'SOS activated. Searching for nearby verified volunteers...'
+        : 'Obtaining emergency location & notifying trusted contacts...';
+    }
     renderContactsResponding([]);
 
     startDurationCounter();
@@ -614,15 +662,24 @@ SafeHer.sos = (function() {
           }
         },
         function() {
+          if (SafeHer.api && SafeHer.api.getActiveSos) {
+            var activeSos = SafeHer.api.getActiveSos();
+            if (activeSos && activeSos.id === currentAlertId && !activeSos.locationAvailable) {
+              activeSos.volunteerSearchStatus = 'location_unavailable';
+              activeSos.volunteerStatus = 'GPS permission denied/unavailable — trusted contacts & 112 active.';
+              SafeHer.api.setActiveSos(activeSos);
+              updateVolunteerStatusDisplay();
+            }
+          }
           if (currentMode !== 'silent') {
-            SafeHer.toast('Location off. Using Bengaluru fallback.');
+            SafeHer.toast('Location permission unavailable. Contacts & 112 remain active.');
           }
         },
         { timeout: 7000 }
       );
     } else {
       if (currentMode !== 'silent') {
-        SafeHer.toast('Geolocation unsupported. Using Bengaluru fallback.');
+        SafeHer.toast('Geolocation unsupported. Contacts & 112 remain active.');
       }
     }
   }
@@ -1370,13 +1427,18 @@ SafeHer.sos = (function() {
         if (act) {
           act.volunteersEnRoute = coming;
           act.dispatchedTo = dispatched;
-          act.volunteerStatus = coming > 0 ? (coming + ' volunteer' + (coming > 1 ? 's are' : ' is') + ' on the way') : 'Waiting for volunteers...';
+          act.volunteerSearchStatus = data.volunteer_search_status || '';
+          act.volunteerStatusMessage = data.status_message || '';
+          act.requestsCounts = data.requests_counts || {};
+          act.volunteerStatus = coming > 0
+            ? (coming + ' verified volunteer' + (coming > 1 ? 's' : '') + ' accepted')
+            : (data.status_message || 'Checking volunteer availability...');
           act.contactResponses = contactResponses;
           act.responders = responders;
           SafeHer.api.setActiveSos(act);
         }
         updateVolunteerStatusDisplay();
-        renderResponders(responders, dispatched);
+        renderResponders(responders, dispatched, data);
         renderContactsResponding(contactResponses);
         if (contactResponses.length > prevContactResponseCount) {
           if (contactResponses.length > 0) {
@@ -1412,61 +1474,33 @@ SafeHer.sos = (function() {
     var n = (activeSos && activeSos.volunteersEnRoute) ? activeSos.volunteersEnRoute : 0;
     var box = subEl ? subEl.parentElement : null;
     var icon = box ? box.querySelector('.material-symbols-rounded') : null;
+    var sStatus = (activeSos && activeSos.volunteerSearchStatus) || '';
+    var sMsg = (activeSos && (activeSos.volunteerStatusMessage || activeSos.volunteerStatus)) || '';
 
     if (n > 0) {
-      var msg = n + ' volunteer' + (n > 1 ? 's are' : ' is') + ' on the way to help!';
-      if (subEl) {
-        subEl.textContent = msg;
-        subEl.style.color = '#15803D';
-      }
-      if (emSubEl) {
-        emSubEl.textContent = msg;
-        emSubEl.style.color = '#15803D';
-      }
-      if (icon) {
-        icon.textContent = 'directions_run';
-        icon.style.color = '#15803D';
-      }
-    } else {
-      var startTime = (activeSos && (activeSos.createdAt || activeSos.timestamp)) ? new Date(activeSos.createdAt || activeSos.timestamp).getTime() : Date.now();
-      var elapsedSec = Math.floor((Date.now() - startTime) / 1000);
-
-      if (elapsedSec >= 20) {
-        var warnMsg = 'No community volunteers responding nearby. Emergency contacts & Police (112) have been alerted.';
-        if (subEl) {
-          subEl.textContent = warnMsg;
-          subEl.style.color = '#DC2626';
-        }
-        if (emSubEl) {
-          emSubEl.textContent = warnMsg;
-          emSubEl.style.color = '#DC2626';
-        }
-        if (icon) {
-          icon.textContent = 'warning';
-          icon.style.color = '#DC2626';
-        }
-        if (!noVolunteerToastShown) {
-          noVolunteerToastShown = true;
-          if (SafeHer.toast) {
-            SafeHer.toast('⚠️ No volunteers responding nearby. Please call 112 immediately.');
-          }
-        }
-      } else {
-        var waitMsg = 'Alerting nearby community volunteers & emergency contacts...';
-        if (subEl) {
-          subEl.textContent = waitMsg;
-          subEl.style.color = '';
-        }
-        if (emSubEl) {
-          emSubEl.textContent = waitMsg;
-          emSubEl.style.color = '';
-        }
-        if (icon) {
-          icon.textContent = 'hourglass_top';
-          icon.style.color = '';
-        }
-      }
+      var msg = n + ' verified volunteer' + (n > 1 ? 's' : '') + ' accepted! Verify code before opening door.';
+      if (subEl) { subEl.textContent = msg; subEl.style.color = '#15803D'; }
+      if (emSubEl) { emSubEl.textContent = msg; emSubEl.style.color = '#15803D'; }
+      if (icon) { icon.textContent = 'directions_run'; icon.style.color = '#15803D'; }
+      return;
     }
+
+    if (sStatus === 'location_unavailable' || sStatus === 'no_volunteers_eligible' || sStatus === 'request_expired') {
+      var fallbackMsg = sMsg || 'No nearby verified volunteers currently available. Trusted contacts & 112 alerted.';
+      if (subEl) { subEl.textContent = fallbackMsg; subEl.style.color = '#B91C1C'; }
+      if (emSubEl) { emSubEl.textContent = fallbackMsg; emSubEl.style.color = '#B91C1C'; }
+      if (icon) { icon.textContent = 'warning'; icon.style.color = '#B91C1C'; }
+      if (!noVolunteerToastShown && sStatus === 'no_volunteers_eligible') {
+        noVolunteerToastShown = true;
+        if (SafeHer.toast) SafeHer.toast('No nearby verified volunteers available. Contacts & 112 active.');
+      }
+      return;
+    }
+
+    var waitMsg = sMsg || 'Searching for nearby verified volunteers & notifying contacts...';
+    if (subEl) { subEl.textContent = waitMsg; subEl.style.color = ''; }
+    if (emSubEl) { emSubEl.textContent = waitMsg; emSubEl.style.color = ''; }
+    if (icon) { icon.textContent = 'hourglass_top'; icon.style.color = ''; }
   }
 
   // ─── Contacts Responding Live List ────────────────────────────
@@ -1548,6 +1582,57 @@ SafeHer.sos = (function() {
     listEl.innerHTML = html;
   }
 
+  var _checkedServerActiveToken = null;
+
+  function restoreActiveSosFromServer() {
+    if (!SafeHer.api || !SafeHer.api.getToken || !SafeHer.api.getActiveServerAlert) return;
+    var tok = SafeHer.api.getToken();
+    if (!tok || _checkedServerActiveToken === tok) return;
+    _checkedServerActiveToken = tok;
+
+    SafeHer.api.getActiveServerAlert(function(err, serverAlert) {
+      if (err) return;
+      if (!serverAlert) {
+        var existing = SafeHer.api.getActiveSos ? SafeHer.api.getActiveSos() : null;
+        if (existing && existing.id && SafeHer.api.clearActiveSos) {
+          SafeHer.api.clearActiveSos();
+        }
+        return;
+      }
+
+      if (serverAlert.mode === 'silent') {
+        currentAlertId = serverAlert.id;
+        currentMode = 'silent';
+        restoreSilentMode();
+        return;
+      }
+
+      currentAlertId = serverAlert.id;
+      currentMode = serverAlert.mode || 'normal';
+      currentState = 'active';
+      var startedMs = serverAlert.started_at
+        ? (Date.parse(String(serverAlert.started_at).replace(' ', 'T') + 'Z') || Date.now())
+        : Date.now();
+
+      if (SafeHer.api.setActiveSos) {
+        SafeHer.api.setActiveSos({
+          id: serverAlert.id,
+          alert_id: serverAlert.id,
+          mode: currentMode,
+          share_token: serverAlert.share_token,
+          lat: serverAlert.lat,
+          lng: serverAlert.lng,
+          location_available: serverAlert.location_available !== false,
+          timestamp: startedMs
+        });
+      }
+      if (SafeHer.home && SafeHer.home.setSOSActive) {
+        SafeHer.home.setSOSActive(true);
+      }
+      SafeHer.router.go('sos-active');
+    });
+  }
+
   function init() {
     // 1. If active silent SOS was stored, restore it immediately
     try {
@@ -1556,8 +1641,18 @@ SafeHer.sos = (function() {
       }
     } catch(e) {}
 
+    if (SafeHer.router && SafeHer.router.onShow) {
+      SafeHer.router.onShow('home', function() {
+        restoreActiveSosFromServer();
+      });
+    }
+
     SafeHer.router.onShow('sos-active', function() {
       var activeSos = SafeHer.api && SafeHer.api.getActiveSos ? SafeHer.api.getActiveSos() : null;
+      if (!currentAlertId && activeSos && (activeSos.alert_id || activeSos.id)) {
+        currentAlertId = activeSos.alert_id || activeSos.id;
+        currentState = 'active';
+      }
       if (activeSos && activeSos.timestamp) {
         if (!durationTimer || !alertStartTime) {
           startDurationCounter(activeSos.timestamp);
@@ -1861,7 +1956,7 @@ SafeHer.sos = (function() {
   }
 
   // ─── Responders List on Victim's Screen ───────────────────────
-  function renderResponders(responders, dispatchedTo) {
+  function renderResponders(responders, dispatchedTo, statusData) {
     var listEl = document.getElementById('sos-responders-list');
     var countEl = document.getElementById('sos-responders-count');
     var emListEl = document.getElementById('em-responders-list');
@@ -1870,46 +1965,52 @@ SafeHer.sos = (function() {
 
     if (!responders || !Array.isArray(responders) || responders.length === 0) {
       var act = (SafeHer.api && SafeHer.api.getActiveSos) ? SafeHer.api.getActiveSos() : null;
-      var startTime = (act && (act.createdAt || act.timestamp)) ? new Date(act.createdAt || act.timestamp).getTime() : Date.now();
-      var elapsedSec = Math.floor((Date.now() - startTime) / 1000);
-
-      // Use dispatched_to from backend first, then cached count
-      var readyVolunteersCount = dispatchedTo || 0;
-      if (!readyVolunteersCount && act && act.dispatchedTo) readyVolunteersCount = act.dispatchedTo;
-      if (!readyVolunteersCount) {
-        try {
-          var rawCount = localStorage.getItem('safeher_volunteers_count');
-          if (rawCount !== null) readyVolunteersCount = parseInt(rawCount, 10) || 0;
-        } catch(e) {}
-      }
+      var vStatus = (statusData && statusData.volunteer_search_status) || (act && act.volunteerSearchStatus) || '';
+      var counts = (statusData && statusData.requests_counts) || (act && act.requestsCounts) || {};
+      var createdCnt = counts.requests_created !== undefined ? counts.requests_created : (dispatchedTo || 0);
+      var msgTxt = (statusData && statusData.status_message) || (act && act.volunteerStatusMessage) || '';
 
       var emptyHtml = '';
-      if (readyVolunteersCount > 0) {
-        // We KNOW volunteers are dispatched — show green status regardless of elapsed time
-        emptyHtml = '<div style="background: #F0FDF4; border: 1.5px solid #86EFAC; border-radius: 8px; padding: 10px 12px; text-align: center;">' +
-          '<span class="material-symbols-rounded" style="color: #16A34A; font-size: 22px; display: block; margin-bottom: 2px;">sensors</span>' +
-          '<strong style="font-size: 13px; color: #166534; display: block;">Alert dispatched to ' + readyVolunteersCount + ' nearby volunteer' + (readyVolunteersCount > 1 ? 's' : '') + '</strong>' +
-          '<span style="font-size: 11px; color: #15803D; display: block; margin-top: 2px;">Waiting for volunteer to accept on their phone...</span>' +
+      if (vStatus === 'location_unavailable') {
+        emptyHtml = '<div style="background:#FFFBEB;border:1.5px solid #FDE68A;border-radius:8px;padding:10px 12px;text-align:center;">' +
+          '<strong style="font-size:12px;color:#92400E;display:block;">GPS location unavailable</strong>' +
+          '<span style="font-size:11px;color:#78350F;display:block;margin-top:2px;">Nearby volunteers cannot be matched without coordinates. Trusted contacts &amp; 112 remain active.</span>' +
         '</div>';
-      } else if (elapsedSec < 60) {
-        emptyHtml = '<p style="font-size: 12px; color: var(--text-gray); margin: 0; text-align: center; padding: 8px 0;">Broadcasting emergency alert to nearby volunteers... (' + Math.max(1, 60 - elapsedSec) + 's)</p>';
+      } else if (vStatus === 'no_volunteers_eligible' || vStatus === 'request_expired' || (vStatus && createdCnt === 0 && vStatus !== 'searching' && vStatus !== 'obtaining_location')) {
+        emptyHtml = '<div style="background:#FEF2F2;border:1.5px solid #FCA5A5;border-radius:8px;padding:10px 12px;text-align:center;">' +
+          '<span class="material-symbols-rounded" style="color:#DC2626;font-size:22px;display:block;margin-bottom:2px;">warning</span>' +
+          '<strong style="font-size:12px;color:#991B1B;display:block;">' + escapeHtml(vStatus === 'request_expired' ? 'Volunteer request window expired' : 'No nearby verified volunteers currently available') + '</strong>' +
+          '<span style="font-size:11px;color:#7F1D1D;display:block;margin-top:2px;">Trusted contacts have your alert. Call 112 directly if you need immediate police assistance.</span>' +
+        '</div>';
+      } else if (createdCnt > 0) {
+        var pushCnt = counts.push_delivered || 0;
+        var inboxCnt = (counts.queued_inbox || 0) + (counts.unconfigured || 0);
+        var viewedCnt = counts.viewed || 0;
+        var channelNote = [];
+        if (pushCnt > 0) channelNote.push(pushCnt + ' Web Push delivered');
+        if (inboxCnt > 0) channelNote.push(inboxCnt + ' in active app inbox');
+        if (counts.push_failed > 0) channelNote.push(counts.push_failed + ' push failed');
+        if (viewedCnt > 0) channelNote.push(viewedCnt + ' viewed');
+
+        emptyHtml = '<div style="background:#EFF6FF;border:1.5px solid #BFDBFE;border-radius:8px;padding:10px 12px;text-align:center;">' +
+          '<span class="material-symbols-rounded" style="color:#1D4ED8;font-size:22px;display:block;margin-bottom:2px;">sensors</span>' +
+          '<strong style="font-size:12px;color:#1E3A8A;display:block;">Waiting for response (' + createdCnt + ' request' + (createdCnt === 1 ? '' : 's') + ' sent)</strong>' +
+          '<span style="font-size:11px;color:#1E40AF;display:block;margin-top:2px;">' + escapeHtml(channelNote.length ? channelNote.join(' • ') : msgTxt || 'Awaiting volunteer acceptance') + '</span>' +
+        '</div>';
       } else {
-        emptyHtml = '<div style="background: #FEF2F2; border: 1.5px solid #FCA5A5; border-radius: 8px; padding: 10px 12px; text-align: center;">' +
-          '<span class="material-symbols-rounded" style="color: #DC2626; font-size: 24px; display: block; margin-bottom: 2px;">warning</span>' +
-          '<strong style="font-size: 13px; color: #991B1B; display: block;">No community volunteers confirmed yet</strong>' +
-          '<span style="font-size: 11px; color: #7F1D1D; display: block; margin-top: 2px;">Emergency contacts have your location. Please call 112 directly if in danger.</span>' +
-        '</div>';
+        emptyHtml = '<p style="font-size: 12px; color: var(--text-gray); margin: 0; text-align: center; padding: 8px 0;">' +
+          escapeHtml(msgTxt || 'Searching for nearby verified volunteers...') + '</p>';
       }
 
       if (listEl) listEl.innerHTML = emptyHtml;
       if (emListEl) emListEl.innerHTML = emptyHtml;
-      if (countEl) countEl.textContent = '0 coming';
-      if (emCountEl) emCountEl.textContent = '0 coming';
+      if (countEl) countEl.textContent = '0 accepted';
+      if (emCountEl) emCountEl.textContent = '0 accepted';
       return;
     }
 
-    if (countEl) countEl.textContent = responders.length + ' coming';
-    if (emCountEl) emCountEl.textContent = responders.length + ' coming';
+    if (countEl) countEl.textContent = responders.length + ' accepted';
+    if (emCountEl) emCountEl.textContent = responders.length + ' accepted';
 
     var html = responders.map(function(r) {
       var name = escapeHtml(r.first_name || 'Volunteer');
@@ -2146,6 +2247,8 @@ SafeHer.sos = (function() {
     isSilentModeActive: function() { return currentState === 'silent' || (currentState === 'pin' && currentMode === 'silent'); },
     requestEndAlert: requestEndAlert,
     requestStopAlarm: requestStopAlarm,
+    stopVolunteerStatusPolling: stopVolunteerStatusPolling,
+    restoreActiveSosFromServer: restoreActiveSosFromServer,
     shareToAll: shareToAll,
     resendAllServer: resendAllServer,
     copyAlertLink: copyAlertLink,

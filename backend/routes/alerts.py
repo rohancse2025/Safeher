@@ -122,25 +122,34 @@ def is_valid_coord(lat, lng):
 
 
 # ─── Route: POST /api/alerts ─────────────────────────────────
-def create_alert_internal(user_id, user_name, mode='normal', lat=12.9716, lng=77.5946, reason='manual', note=None, bypass_rate_limit=False, cursor=None, conn=None, client_contacts=None):
+def create_alert_internal(user_id, user_name, mode='normal', lat=12.9716, lng=77.5946, reason='manual', note=None, bypass_rate_limit=False, cursor=None, conn=None, client_contacts=None, location_available=True, client_request_id=None):
     user_name = str(user_name or '').strip()
     if not user_name or user_name == 'SafeHer User':
-        user_name = 'Rohan P'
+        user_name = 'SafeHer User'
     """
     Internal alert creation core logic.
     Reused by user SOS, timer auto-expiration, and escort system alerts.
-    Dispatches background email, whatsapp, volunteer pushes, and logs incident events.
+    Dispatches background email, whatsapp, volunteer assistance requests, and logs incident events.
     Returns (True, result_dict, 201) on success, or (False, error_msg, status_code) on failure.
     """
     mode = (mode or 'normal').strip().lower()
     if mode not in VALID_MODES:
         return False, f"Invalid mode. Must be one of: {', '.join(VALID_MODES)}", 400
 
-    if lat is None or lng is None or not is_valid_coord(lat, lng):
-        return False, "Valid latitude and longitude coordinates are required", 400
+    # Allow SOS even when user GPS permission was denied or timed out
+    has_coords = (
+        bool(location_available)
+        and lat is not None
+        and lng is not None
+        and is_valid_coord(lat, lng)
+        and not (float(lat) == 0.0 and float(lng) == 0.0)
+    )
+    if (lat is not None or lng is not None) and (lat is not None and lng is not None) and not is_valid_coord(lat, lng):
+        return False, "Invalid latitude or longitude coordinates", 400
 
-    lat = float(lat)
-    lng = float(lng)
+    loc_flag = 1 if has_coords else 0
+    lat = float(lat) if has_coords else 0.0
+    lng = float(lng) if has_coords else 0.0
     share_token = secrets.token_urlsafe(16)
     now_str = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
 
@@ -150,6 +159,49 @@ def create_alert_internal(user_id, user_name, mode='normal', lat=12.9716, lng=77
             conn = get_db()
             close_conn = True
         cursor = conn.cursor()
+
+    # Prevent duplicate emergency requests from rapid double-taps or retries
+    if not bypass_rate_limit and mode not in ('uneasy', 'share_location', 'ride_safety'):
+        dup_row = None
+        if client_request_id:
+            cursor.execute('''
+                SELECT id, user_id, mode, status, lat, lng, COALESCE(location_available, 1) AS location_available,
+                       share_token, notified_count, started_at, note, volunteer_search_status
+                FROM alerts
+                WHERE user_id = ? AND client_request_id = ? AND status = 'active'
+                ORDER BY id DESC LIMIT 1;
+            ''', (user_id, str(client_request_id)[:64]))
+            dup_row = cursor.fetchone()
+        if not dup_row:
+            cursor.execute('''
+                SELECT id, user_id, mode, status, lat, lng, COALESCE(location_available, 1) AS location_available,
+                       share_token, notified_count, started_at, note, volunteer_search_status
+                FROM alerts
+                WHERE user_id = ? AND mode = ? AND status = 'active'
+                  AND started_at >= datetime('now', '-15 seconds')
+                ORDER BY id DESC LIMIT 1;
+            ''', (user_id, mode))
+            dup_row = cursor.fetchone()
+        if dup_row:
+            from services.volunteer_dispatch import build_alert_volunteer_summary
+            summary = build_alert_volunteer_summary(cursor, dup_row['id'])
+            if close_conn:
+                conn.close()
+            return True, {
+                "id": dup_row['id'],
+                "user_id": dup_row['user_id'],
+                "mode": dup_row['mode'],
+                "status": dup_row['status'],
+                "lat": dup_row['lat'] if dup_row['location_available'] else None,
+                "lng": dup_row['lng'] if dup_row['location_available'] else None,
+                "location_available": bool(dup_row['location_available']),
+                "share_token": dup_row['share_token'],
+                "notified_count": dup_row['notified_count'],
+                "created_at": dup_row['started_at'],
+                "note": dup_row['note'],
+                "deduplicated": True,
+                "volunteer_dispatch": summary
+            }, 200
 
     # Rate limiting (bypassed for system alerts like timer and escort monitoring)
     if not bypass_rate_limit:
@@ -173,13 +225,14 @@ def create_alert_internal(user_id, user_name, mode='normal', lat=12.9716, lng=77
                 return False, "Rate limit exceeded: maximum 30 SOS alerts per hour", 429
 
     try:
-        # 1. Insert alert record with reason
+        # 1. Insert alert record with reason & location_available flag
         raw_reason = (reason or 'manual').strip().lower()
         reason = raw_reason if raw_reason in VALID_ALERT_REASONS else 'manual'
+        clean_req_id = str(client_request_id)[:64] if client_request_id else None
         cursor.execute('''
-            INSERT INTO alerts (user_id, mode, reason, status, lat, lng, share_token, notified_count, duress, note)
-            VALUES (?, ?, ?, 'active', ?, ?, ?, 0, 0, ?);
-        ''', (user_id, mode, reason, lat, lng, share_token, note or None))
+            INSERT INTO alerts (user_id, mode, reason, status, lat, lng, location_available, client_request_id, share_token, notified_count, duress, note, volunteer_search_status)
+            VALUES (?, ?, ?, 'active', ?, ?, ?, ?, ?, 0, 0, ?, 'pending');
+        ''', (user_id, mode, reason, lat, lng, loc_flag, clean_req_id, share_token, note or None))
         alert_id = cursor.lastrowid
 
         # Log alert_created incident event
@@ -187,16 +240,17 @@ def create_alert_internal(user_id, user_name, mode='normal', lat=12.9716, lng=77
             user_id=user_id,
             type='alert_created',
             actor='system' if bypass_rate_limit else 'user',
-            detail={'mode': mode, 'reason': reason},
+            detail={'mode': mode, 'reason': reason, 'location_available': bool(loc_flag)},
             alert_id=alert_id,
             cursor=cursor
         )
 
-        # 2. Insert first location row
-        cursor.execute('''
-            INSERT INTO locations (alert_id, lat, lng)
-            VALUES (?, ?, ?);
-        ''', (alert_id, lat, lng))
+        # 2. Insert first location row only when real coordinates exist
+        if loc_flag:
+            cursor.execute('''
+                INSERT INTO locations (alert_id, lat, lng)
+                VALUES (?, ?, ?);
+            ''', (alert_id, lat, lng))
 
         # Sync any client-provided contacts into DB if not already present
         if client_contacts and isinstance(client_contacts, list):
@@ -273,32 +327,7 @@ def create_alert_internal(user_id, user_name, mode='normal', lat=12.9716, lng=77
                     except Exception:
                         pass
 
-        # Fallback 2: If still empty, query all contacts in DB regardless of user_id so alerts NEVER fail
-        if not recipient_phones and not recipient_emails:
-            try:
-                cursor.execute('SELECT id, name, phone, email FROM contacts;')
-                for r in cursor.fetchall():
-                    p = str(r['phone'] or '').strip()
-                    e = str(r['email'] or '').strip()
-                    if p and p not in recipient_phones:
-                        recipient_phones.append(p)
-                    if e and e not in recipient_emails:
-                        recipient_emails.append(e)
-                    if not any(cr['id'] == r['id'] for cr in contact_rows):
-                        contact_rows.append(dict(r))
-            except Exception:
-                pass
-
-        # Ensure recipient_emails always has a destination
-        if not recipient_emails:
-            try:
-                cursor.execute("SELECT email FROM contacts WHERE email IS NOT NULL AND TRIM(email) != '';")
-                for r in cursor.fetchall():
-                    em = str(r['email'] or '').strip()
-                    if em and em not in recipient_emails:
-                        recipient_emails.append(em)
-            except Exception:
-                pass
+        # Never borrow contacts from other users; notify only this alert's user contacts (and client-supplied contacts)
             pass
 
         # Generate unique contact token for each contact and store in alert_contacts
@@ -378,31 +407,36 @@ def create_alert_internal(user_id, user_name, mode='normal', lat=12.9716, lng=77
     # Log alert creation event
     app_logger.info(f"[ALERT CREATED] alert_id={alert_id}, user_id={user_id}, mode={mode}, reason={reason}, lat={lat}, lng={lng}")
 
-    # 6. Trigger Web Push notification to available approved volunteers (UNEASY MODE SENDS NOTHING TO VOLUNTEERS)
+    # 6. Integrated SOS-to-Volunteer Dispatch (never blocks SOS contacts or 112 if unavailable)
+    volunteer_dispatch = {"search_status": "skipped_uneasy", "eligible_count": 0, "requests_created": 0}
     if mode != 'uneasy':
         try:
-            from routes.push import notify_nearby_volunteers_on_alert
-            notify_nearby_volunteers_on_alert(
+            from services.volunteer_dispatch import dispatch_volunteer_requests_for_alert
+            volunteer_dispatch = dispatch_volunteer_requests_for_alert(
                 alert_id=alert_id,
                 alert_mode=mode,
-                alert_lat=lat,
-                alert_lng=lng,
-                exclude_user_id=user_id
+                alert_lat=lat if loc_flag else None,
+                alert_lng=lng if loc_flag else None,
+                exclude_user_id=user_id,
+                location_available=bool(loc_flag)
             )
-        except Exception as push_err:
-            app_logger.error(f"[Alert] Volunteer push trigger error: {push_err}")
+        except Exception as vol_err:
+            app_logger.error(f"[Alert] Volunteer dispatch trigger error (SOS continues): {vol_err}")
+            volunteer_dispatch = {"search_status": "dispatch_error", "eligible_count": 0, "requests_created": 0}
 
     result_data = {
         "id": alert_id,
         "user_id": user_id,
         "mode": mode,
         "status": "active",
-        "lat": lat,
-        "lng": lng,
+        "lat": lat if loc_flag else None,
+        "lng": lng if loc_flag else None,
+        "location_available": bool(loc_flag),
         "share_token": share_token,
         "notified_count": len(recipient_emails) + len(recipient_phones),
         "created_at": now_str,
-        "note": note or None
+        "note": note or None,
+        "volunteer_dispatch": volunteer_dispatch
     }
     return True, result_data, 201
 
@@ -412,7 +446,7 @@ def create_alert_internal(user_id, user_name, mode='normal', lat=12.9716, lng=77
 def create_alert():
     """
     Create a new emergency alert (normal, silent, or emergency).
-    Expects JSON: { mode: "normal"|"silent"|"emergency", lat: float, lng: float, reason?: str, note?: str }
+    Expects JSON: { mode: "normal"|"silent"|"emergency", lat?: float, lng?: float, location_available?: bool, client_request_id?: str, reason?: str, note?: str }
     """
     user = get_user_from_request()
     if not user:
@@ -423,6 +457,8 @@ def create_alert():
     note = (data.get('note') or '').strip()
     lat = data.get('lat')
     lng = data.get('lng')
+    location_available = data.get('location_available', True)
+    client_request_id = data.get('client_request_id')
     reason = (data.get('reason') or 'manual').strip().lower()
 
     ok, res, status_code = create_alert_internal(
@@ -434,7 +470,9 @@ def create_alert():
         reason=reason,
         note=note or None,
         bypass_rate_limit=False,
-        client_contacts=data.get('contacts')
+        client_contacts=data.get('contacts'),
+        location_available=location_available,
+        client_request_id=client_request_id
     )
     if not ok:
         return jsonify({"ok": False, "error": res}), status_code
@@ -621,7 +659,10 @@ def add_alert_location(alert_id):
     cursor = conn.cursor()
 
     # Check that alert belongs to user and is currently active
-    cursor.execute('SELECT id, status FROM alerts WHERE id = ? AND user_id = ?;', (alert_id, user_id))
+    cursor.execute('''
+        SELECT id, status, mode, COALESCE(location_available, 1) AS location_available, volunteer_search_status
+        FROM alerts WHERE id = ? AND user_id = ?;
+    ''', (alert_id, user_id))
     alert = cursor.fetchone()
 
     if not alert:
@@ -632,11 +673,13 @@ def add_alert_location(alert_id):
         conn.close()
         return jsonify({"ok": False, "error": "Cannot add location to an alert that is not active"}), 400
 
+    was_missing_loc = (not alert['location_available']) or (alert['volunteer_search_status'] == 'location_unavailable')
+
     try:
         # Insert into locations history
         cursor.execute('INSERT INTO locations (alert_id, lat, lng) VALUES (?, ?, ?);', (alert_id, lat, lng))
         # Update latest lat/lng on alerts table
-        cursor.execute('UPDATE alerts SET lat = ?, lng = ? WHERE id = ?;', (lat, lng, alert_id))
+        cursor.execute('UPDATE alerts SET lat = ?, lng = ?, location_available = 1 WHERE id = ?;', (lat, lng, alert_id))
         conn.commit()
     except Exception:
         conn.close()
@@ -644,12 +687,29 @@ def add_alert_location(alert_id):
 
     conn.close()
 
+    # If SOS was initially triggered before GPS became available, initiate volunteer dispatch now
+    vd_res = None
+    if was_missing_loc and (alert['mode'] or 'normal') != 'uneasy':
+        try:
+            from services.volunteer_dispatch import dispatch_volunteer_requests_for_alert
+            vd_res = dispatch_volunteer_requests_for_alert(
+                alert_id=alert_id,
+                alert_mode=alert['mode'] or 'normal',
+                alert_lat=lat,
+                alert_lng=lng,
+                exclude_user_id=user_id,
+                location_available=True
+            )
+        except Exception as vd_err:
+            app_logger.warning(f"[LOCATION RECOVERY VOLUNTEER DISPATCH] {vd_err}")
+
     return jsonify({
         "ok": True,
         "data": {
             "alert_id": alert_id,
             "lat": lat,
             "lng": lng,
+            "volunteer_dispatch": vd_res,
             "message": "Location updated successfully"
         }
     }), 200
@@ -751,6 +811,13 @@ def end_alert(alert_id):
             SET status = 'resolved', ended_at = CURRENT_TIMESTAMP
             WHERE id = ?;
         ''', (target_alert_id,))
+
+        # Close/cancel any open volunteer assistance requests for this SOS
+        try:
+            from services.volunteer_dispatch import cancel_requests_for_alert
+            cancel_requests_for_alert(cursor, target_alert_id, resolved_by_pin=True)
+        except Exception as vr_err:
+            app_logger.warning(f"[VOLUNTEER CANCEL ON SOS END ERROR] {vr_err}")
 
         # Log alert_ended by pin (duress PIN is NOT logged)
         log_event(
@@ -1075,13 +1142,6 @@ def get_alert_history():
             ORDER BY started_at DESC, id DESC;
         ''', (user_id,))
         rows = cursor.fetchall()
-        if not rows:
-            cursor.execute('''
-                SELECT id, mode, status, lat, lng, started_at, ended_at, share_token, notified_count, duress
-                FROM alerts
-                ORDER BY started_at DESC, id DESC LIMIT 50;
-            ''')
-            rows = cursor.fetchall()
     else:
         cursor.execute('''
             SELECT id, mode, status, lat, lng, started_at, ended_at, share_token, notified_count, duress
@@ -1095,6 +1155,50 @@ def get_alert_history():
     return jsonify({
         "ok": True,
         "data": history
+    }), 200
+
+
+# ─── Route: GET /api/alerts/active ───────────────────────────
+@alerts_bp.route('/api/alerts/active', methods=['GET'])
+def get_active_alert():
+    """Return ONLY the authenticated user's currently active non-duress SOS alert, or null."""
+    user = getattr(g, 'current_user', None) or get_user_from_request()
+    if not user:
+        return jsonify({"ok": False, "error": "Authorization required"}), 401
+
+    conn = get_db()
+    cursor = conn.cursor()
+    cursor.execute('''
+        SELECT id, mode, status, lat, lng, COALESCE(location_available, 1) AS location_available,
+               started_at, share_token, notified_count, volunteer_search_status
+        FROM alerts
+        WHERE user_id = ?
+          AND status = 'active'
+          AND COALESCE(duress, 0) = 0
+          AND COALESCE(mode, 'normal') IN ('normal', 'silent')
+        ORDER BY id DESC
+        LIMIT 1;
+    ''', (user['id'],))
+    row = cursor.fetchone()
+    conn.close()
+
+    if not row:
+        return jsonify({"ok": True, "data": None}), 200
+
+    return jsonify({
+        "ok": True,
+        "data": {
+            "id": row['id'],
+            "mode": row['mode'],
+            "status": row['status'],
+            "lat": row['lat'],
+            "lng": row['lng'],
+            "location_available": bool(row['location_available']),
+            "started_at": row['started_at'],
+            "share_token": row['share_token'],
+            "notified_count": row['notified_count'],
+            "volunteer_search_status": row['volunteer_search_status']
+        }
     }), 200
 
 
@@ -1142,7 +1246,7 @@ def get_alert_details(alert_id):
 
     # Fetch volunteers who responded
     cursor.execute('''
-        SELECT r.id, r.status, r.time, u.name
+        SELECT r.id, r.status, r.time, r.verification_code, u.name
         FROM responses r
         JOIN volunteers v ON r.volunteer_id = v.id
         JOIN users u ON v.user_id = u.id
@@ -1154,6 +1258,7 @@ def get_alert_details(alert_id):
             "id": row['id'],
             "status": row['status'],
             "time": row['time'],
+            "verification_code": row['verification_code'],
             "name": row['name']
         }
         for row in cursor.fetchall()
@@ -1398,28 +1503,12 @@ def get_public_track(token):
                 contact_name = escort_match['contact_name'] or 'Contact'
                 contact_first_name = contact_name.split()[0] if contact_name else 'Contact'
 
-                # Fetch contact responses for this escort journey
-                cursor.execute('''
-                    SELECT detail_json, ts FROM incident_events
-                    WHERE (escort_id = ? OR (user_id = ? AND type = 'contact_responded'))
-                    AND type = 'contact_responded' AND ts >= datetime('now', '-2 hours')
-                    ORDER BY id DESC LIMIT 10;
-                ''', (escort_match['escort_id'], escort_match['user_id']))
-                ev_rows = cursor.fetchall()
-                responses = []
-                import json as py_json
-                for ev in ev_rows:
-                    try:
-                        raw_det = ev['detail_json']
-                        det = py_json.loads(raw_det) if isinstance(raw_det, str) else raw_det
-                        if isinstance(det, dict) and det.get('status'):
-                            responses.append({
-                                "name": det.get('contact') or 'Contact',
-                                "status": det.get('status'),
-                                "time": ev['ts']
-                            })
-                    except Exception:
-                        pass
+                # Fetch contact responses strictly for this escort journey
+                try:
+                    from services.events import get_session_contact_responses
+                    responses = get_session_contact_responses(cursor, user_id=escort_match['user_id'], escort_id=escort_match['escort_id'])
+                except Exception:
+                    responses = []
 
                 conn.close()
 
@@ -1491,27 +1580,12 @@ def get_public_track(token):
                 curr_lng = share_match.get('last_lng')
                 share_status = share_match.get('status') or 'active'
 
-                # Fetch contact responses for this share session
-                cursor.execute('''
-                    SELECT detail_json, ts FROM incident_events
-                    WHERE user_id = ? AND type = 'contact_responded' AND ts >= datetime('now', '-2 hours')
-                    ORDER BY id DESC LIMIT 10;
-                ''', (share_match['user_id'],))
-                ev_rows = cursor.fetchall()
-                responses = []
-                import json as py_json
-                for ev in ev_rows:
-                    try:
-                        raw_det = ev['detail_json']
-                        det = py_json.loads(raw_det) if isinstance(raw_det, str) else raw_det
-                        if isinstance(det, dict) and det.get('status'):
-                            responses.append({
-                                "name": det.get('contact') or 'Contact',
-                                "status": det.get('status'),
-                                "time": ev['ts']
-                            })
-                    except Exception:
-                        pass
+                # Fetch contact responses strictly for this share session
+                try:
+                    from services.events import get_session_contact_responses
+                    responses = get_session_contact_responses(cursor, user_id=share_match['user_id'], share_id=share_match['share_id'])
+                except Exception:
+                    responses = []
 
                 conn.close()
                 return jsonify({
@@ -1565,27 +1639,12 @@ def get_public_track(token):
                 curr_lng = ride_match['last_lng']
                 ride_status = ride_match['status']
 
-                # Fetch contact responses for this ride session
-                cursor.execute('''
-                    SELECT detail_json, ts FROM incident_events
-                    WHERE user_id = ? AND type = 'contact_responded' AND ts >= datetime('now', '-2 hours')
-                    ORDER BY id DESC LIMIT 10;
-                ''', (ride_match['user_id'],))
-                ev_rows = cursor.fetchall()
-                responses = []
-                import json as py_json
-                for ev in ev_rows:
-                    try:
-                        raw_det = ev['detail_json']
-                        det = py_json.loads(raw_det) if isinstance(raw_det, str) else raw_det
-                        if isinstance(det, dict) and det.get('status'):
-                            responses.append({
-                                "name": det.get('contact') or 'Contact',
-                                "status": det.get('status'),
-                                "time": ev['ts']
-                            })
-                    except Exception:
-                        pass
+                # Fetch contact responses strictly for this ride session
+                try:
+                    from services.events import get_session_contact_responses
+                    responses = get_session_contact_responses(cursor, user_id=ride_match['user_id'], ride_id=ride_match['ride_id'])
+                except Exception:
+                    responses = []
 
                 conn.close()
                 return jsonify({
@@ -1855,8 +1914,8 @@ def respond_contact_track(token):
                         SELECT id FROM incident_events
                         WHERE user_id = ? AND type = 'contact_responded'
                           AND ts >= datetime('now', '-30 seconds')
-                          AND detail_json LIKE ?;
-                    ''', (owner_user_id, f'%{status}%'))
+                          AND detail_json LIKE ? AND detail_json LIKE ?;
+                    ''', (owner_user_id, f'%{status}%', f'%"share_id": {fb_share["id"]}%'))
                     if not cursor.fetchone():
                         log_event(
                             user_id=owner_user_id,
@@ -1884,8 +1943,8 @@ def respond_contact_track(token):
                     SELECT id FROM incident_events
                     WHERE user_id = ? AND type = 'contact_responded'
                       AND ts >= datetime('now', '-30 seconds')
-                      AND detail_json LIKE ?;
-                ''', (owner_user_id, f'%{status}%'))
+                      AND detail_json LIKE ? AND detail_json LIKE ?;
+                ''', (owner_user_id, f'%{status}%', f'%"share_id": {sc_row["share_id"]}%'))
                 if not cursor.fetchone():
                     log_event(
                         user_id=owner_user_id,

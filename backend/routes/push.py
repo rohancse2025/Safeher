@@ -114,12 +114,13 @@ def unsubscribe():
 def send_single_push(sub_row, payload):
     """
     Send a single Web Push notification.
-    If the push service returns 404 or 410, delete the expired subscription.
+    Returns (True, None) ONLY when pywebpush succeeds, or (False, reason) on error/missing config.
+    If the push service returns 404 or 410, deletes the expired subscription.
     """
     priv_key, pub_key, sub = get_vapid_config()
-    if not priv_key:
-        logger.warning("[WebPush] Cannot send notification: VAPID_PRIVATE_KEY not set")
-        return
+    if not priv_key or not pub_key:
+        logger.warning("[WebPush] Cannot send notification: VAPID keys not configured")
+        return False, "VAPID keys not configured"
 
     sub_info = {
         "endpoint": sub_row['endpoint'],
@@ -138,6 +139,7 @@ def send_single_push(sub_row, payload):
         )
         alert_id_val = payload.get('data', {}).get('alert_id') or payload.get('data', {}).get('timer_id') or 'N/A'
         app_logger.info(f"[PUSH SENT] alert_id={alert_id_val}, user_id={sub_row['user_id']}")
+        return True, None
     except WebPushException as ex:
         status_code = getattr(ex.response, 'status_code', None) if ex.response is not None else None
         alert_id_val = payload.get('data', {}).get('alert_id') or payload.get('data', {}).get('timer_id') or 'N/A'
@@ -154,9 +156,11 @@ def send_single_push(sub_row, payload):
                 app_logger.error(f"[WebPush] Failed removing dead subscription: {del_err}")
         else:
             logger.warning(f"[WebPush] Delivery failed ({status_code}): {ex}")
+        return False, f"Push service rejected ({status_code or 'error'})"
     except Exception as ex:
         alert_id_val = payload.get('data', {}).get('alert_id') or payload.get('data', {}).get('timer_id') or 'N/A'
         app_logger.error(f"[PUSH FAILED] alert_id={alert_id_val}, user_id={sub_row['user_id']}, error={ex}")
+        return False, str(ex)[:180]
 
 
 def dispatch_push_to_users(user_ids, payload):

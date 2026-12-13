@@ -217,1407 +217,1062 @@ import datetime
 import secrets
 
 from flask import Blueprint, request, jsonify, g
-
-
+import jwt
 
 from db import get_db
-
 from logger import app_logger
-
-from routes.auth import login_required
-
-from routes.alerts import is_valid_coord, get_user_from_request
+from routes.auth import login_required, SECRET_KEY
+from routes.alerts import is_valid_coord
 
 try:
-
     from services.events import log_event
-
 except ImportError:
-
     from backend.services.events import log_event
 
+try:
+    from services.volunteer_dispatch import (
+        haversine_km,
+        format_distance_band,
+        get_search_radius_km,
+        get_location_max_age_minutes,
+        get_request_ttl_seconds,
+        get_assignment_mode,
+        expire_stale_requests,
+        build_alert_volunteer_summary,
+    )
+except ImportError:
+    from backend.services.volunteer_dispatch import (
+        haversine_km,
+        format_distance_band,
+        get_search_radius_km,
+        get_location_max_age_minutes,
+        get_request_ttl_seconds,
+        get_assignment_mode,
+        expire_stale_requests,
+        build_alert_volunteer_summary,
+    )
 
+try:
+    from routes.push import get_vapid_config, dispatch_push_to_users
+except ImportError:
+    from backend.routes.push import get_vapid_config, dispatch_push_to_users
 
 volunteers_bp = Blueprint('volunteers', __name__)
 
 
-
-
-
-def haversine_km(lat1, lon1, lat2, lon2):
-
+def _get_strict_jwt_user():
     """
-
-    Calculate the great-circle distance between two points on Earth in kilometers.
-
+    Strictly resolve the authenticated user from g.current_user or a valid Bearer JWT.
+    Never borrows fallback user #10000 or random volunteer rows.
     """
+    if hasattr(g, 'current_user') and g.current_user:
+        return g.current_user
+    auth_header = (request.headers.get('Authorization') or '').strip()
+    token = ''
+    if auth_header.startswith('Bearer '):
+        token = auth_header.split(' ', 1)[1].strip()
+    elif request.args.get('token'):
+        token = str(request.args.get('token')).strip()
+    if not token:
+        return None
+    try:
+        payload = jwt.decode(token, SECRET_KEY, algorithms=['HS256'])
+        uid = payload.get('user_id')
+        if not uid:
+            return None
+        conn = get_db()
+        c = conn.cursor()
+        c.execute('SELECT id, name, phone, email FROM users WHERE id = ?;', (uid,))
+        row = c.fetchone()
+        conn.close()
+        return dict(row) if row else None
+    except Exception:
+        return None
 
-    R = 6371.0  # Earth radius in kilometers
 
-    dlat = math.radians(lat2 - lat1)
+def _is_volunteer_valid(vol_row):
+    """Return (is_approved_and_unexpired, status_code_label)."""
+    if not vol_row:
+        return False, 'not_registered'
+    st = vol_row['status'] or 'draft'
+    if st != 'approved':
+        return False, st
+    vu = vol_row['valid_until']
+    if vu:
+        try:
+            vu_dt = datetime.datetime.strptime(str(vu)[:19], "%Y-%m-%d %H:%M:%S")
+            if datetime.datetime.now() > vu_dt:
+                return False, 'expired'
+        except Exception:
+            pass
+    return True, 'approved'
 
-    dlon = math.radians(lon2 - lon1)
 
-    a = (math.sin(dlat / 2.0) ** 2 +
-
-         math.cos(math.radians(lat1)) * math.cos(math.radians(lat2)) *
-
-         math.sin(dlon / 2.0) ** 2)
-
-    c = 2.0 * math.atan2(math.sqrt(a), math.sqrt(1.0 - a))
-
-    return R * c
+def _is_location_fresh(vol_row):
+    """Verify volunteer location exists and is newer than VOLUNTEER_LOCATION_MAX_AGE_MINUTES."""
+    lat = vol_row['lat']
+    lng = vol_row['lng']
+    if lat is None or lng is None:
+        return False, None
+    ts_str = vol_row.get('location_updated_at') or vol_row.get('updated_at')
+    if not ts_str:
+        return False, None
+    try:
+        ts_dt = datetime.datetime.strptime(str(ts_str)[:19], "%Y-%m-%d %H:%M:%S")
+        age_mins = max(0, int((datetime.datetime.utcnow() - ts_dt).total_seconds() // 60))
+        return age_mins <= get_location_max_age_minutes(), age_mins
+    except Exception:
+        return True, 0
 
 
 
 
 
 # ─── Route: POST /api/volunteers/status ──────────────────────
-
 @volunteers_bp.route('/api/volunteers/status', methods=['POST'])
-
 def update_volunteer_status():
-
     """
-
-    Set volunteer availability status, save their latest GPS position, and register with optional note.
-
-    New volunteers start as 'pending' until approved by an administrator (or auto-approved if requested).
-
-    Expects JSON: { available: bool, lat: float (optional), lng: float (optional), note: str (optional) }
-
+    Update volunteer availability and GPS position.
+    Enforces separation between Registered, Verified (approved), and Available:
+    unverified users cannot self-approve and remain unavailable for SOS matching until verified.
     """
-
-    user = getattr(g, 'current_user', None) or get_user_from_request()
+    user = _get_strict_jwt_user()
+    if not user:
+        return jsonify({"ok": False, "error": "Authentication required to manage volunteer availability"}), 401
 
     data = request.get_json(silent=True) or {}
-
-
-
-    if not user:
-
-        # Emergency auto-provision for new volunteer device if name or phone provided
-
-        req_phone = (data.get('phone') or request.args.get('phone') or '').strip()
-
-        req_name = (data.get('name') or request.args.get('name') or 'Community Volunteer').strip()
-
-        if req_phone or req_name:
-
-            import secrets
-
-            from werkzeug.security import generate_password_hash
-
-            phone = req_phone if req_phone else f"98{secrets.token_hex(4)[:8]}"
-
-            conn = get_db()
-
-            c = conn.cursor()
-
-            try:
-
-                c.execute('INSERT INTO users (name, phone, password_hash) VALUES (?, ?, ?);',
-
-                          (req_name, phone, generate_password_hash('volunteer123')))
-
-                new_uid = c.lastrowid
-
-                conn.commit()
-
-                c.execute('SELECT id, name, phone, email FROM users WHERE id = ?;', (new_uid,))
-
-                user = dict(c.fetchone())
-
-            except Exception:
-
-                c.execute('SELECT id, name, phone, email FROM users WHERE phone = ?;', (phone,))
-
-                row = c.fetchone()
-
-                if row:
-
-                    user = dict(row)
-
-            conn.close()
-
-
-
-    if not user:
-
-        return jsonify({"ok": False, "error": "Authorization or user identification required"}), 401
-
-
-
     user_id = user['id']
-
-
-
-    available = 1 if data.get('available') in (True, 1, 'true', '1') else 0
-
+    requested_available = 1 if data.get('available') in (True, 1, 'true', '1') else 0
     lat = data.get('lat')
-
     lng = data.get('lng')
+    note = (data.get('note') or '').strip()[:300]
 
-    note = (data.get('note') or '').strip()
-
-
-
-    if available and (lat is not None and lng is not None):
-
+    has_coords = (lat is not None and lng is not None)
+    if has_coords:
         if not is_valid_coord(lat, lng):
-
             return jsonify({"ok": False, "error": "Invalid latitude or longitude coordinates"}), 400
-
         lat = float(lat)
-
         lng = float(lng)
-
     else:
-
-        lat = float(lat) if lat is not None and is_valid_coord(lat, lng) else None
-
-        lng = float(lng) if lng is not None and is_valid_coord(lat, lng) else None
-
-
+        lat = None
+        lng = None
 
     conn = get_db()
-
     cursor = conn.cursor()
-
-
-
-    # Check if this volunteer already has a record
-
-    cursor.execute('SELECT id, status FROM volunteers WHERE user_id = ?;', (user_id,))
-
+    cursor.execute('SELECT id, status, valid_until FROM volunteers WHERE user_id = ?;', (user_id,))
     existing_vol = cursor.fetchone()
 
-
-
-    # If auto-approve flag passed or already approved, preserve approved status; otherwise new is pending
-
-    auto_approve = request.args.get('auto_approve') in ('1', 'true', 'yes') or data.get('auto_approve') or (data.get('status') == 'approved')
-
-
-
     if existing_vol:
+        actual_status = existing_vol['status'] or 'draft'
+        is_valid, _ = _is_volunteer_valid({'status': actual_status, 'valid_until': existing_vol['valid_until']})
+        effective_available = requested_available if is_valid else 0
 
-        status_to_set = 'approved' if (auto_approve or existing_vol['status'] == 'approved') else existing_vol['status']
-
-        cursor.execute('''
-
-            UPDATE volunteers
-
-            SET available = ?,
-
-                lat = COALESCE(?, lat),
-
-                lng = COALESCE(?, lng),
-
-                status = ?,
-
-                note = COALESCE(?, note),
-
-                updated_at = CURRENT_TIMESTAMP
-
-            WHERE user_id = ?;
-
-        ''', (available, lat, lng, status_to_set, note or None, user_id))
-
+        if has_coords:
+            cursor.execute('''
+                UPDATE volunteers
+                SET available = ?,
+                    lat = ?,
+                    lng = ?,
+                    location_updated_at = CURRENT_TIMESTAMP,
+                    note = COALESCE(?, note),
+                    updated_at = CURRENT_TIMESTAMP
+                WHERE user_id = ?;
+            ''', (effective_available, lat, lng, note or None, user_id))
+        else:
+            cursor.execute('''
+                UPDATE volunteers
+                SET available = ?,
+                    note = COALESCE(?, note),
+                    updated_at = CURRENT_TIMESTAMP
+                WHERE user_id = ?;
+            ''', (effective_available, note or None, user_id))
     else:
-
-        initial_status = 'approved' if auto_approve else 'pending'
-
         cursor.execute('''
-
-            INSERT INTO volunteers (user_id, available, lat, lng, status, note, updated_at)
-
-            VALUES (?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP);
-
-        ''', (user_id, available, lat, lng, initial_status, note or None))
-
-
+            INSERT INTO volunteers (user_id, available, lat, lng, location_updated_at, status, note, updated_at)
+            VALUES (?, 0, ?, ?, CASE WHEN ? IS NOT NULL THEN CURRENT_TIMESTAMP ELSE NULL END, 'pending', ?, CURRENT_TIMESTAMP);
+        ''', (user_id, lat, lng, lat, note or None))
 
     conn.commit()
-
-
-
-    cursor.execute('SELECT id, user_id, available, lat, lng, status, note, updated_at FROM volunteers WHERE user_id = ?;', (user_id,))
-
+    cursor.execute('''
+        SELECT id, user_id, available, lat, lng, status, note, valid_until, updated_at, location_updated_at
+        FROM volunteers WHERE user_id = ?;
+    ''', (user_id,))
     vol = dict(cursor.fetchone())
-
     conn.close()
 
-
+    is_valid_after, effective_st = _is_volunteer_valid(vol)
+    is_avail = is_valid_after and bool(vol['available'])
+    msg = (
+        "Verification by admin is required before going available to receive emergency SOS requests."
+        if requested_available and not is_valid_after
+        else ("Availability updated." if is_valid_after else "Volunteer profile saved (pending admin verification).")
+    )
 
     return jsonify({
-
         "ok": True,
-
         "data": {
-
             "volunteer_id": vol['id'],
-
-            "available": bool(vol['available']),
-
-            "status": vol['status'] or 'pending',
-
+            "available": is_avail,
+            "status": effective_st if vol['status'] == 'approved' and not is_valid_after else (vol['status'] or 'pending'),
+            "eligible_for_alerts": is_avail and (vol['lat'] is not None and vol['lng'] is not None),
             "note": vol['note'] or '',
-
             "lat": vol['lat'],
-
             "lng": vol['lng'],
-
-            "updated_at": vol['updated_at']
-
+            "location_updated_at": vol['location_updated_at'],
+            "updated_at": vol['updated_at'],
+            "message": msg
         }
-
     }), 200
 
 
-
-
-
 # ─── Route: GET /api/volunteers/profile ──────────────────────
-
 @volunteers_bp.route('/api/volunteers/profile', methods=['GET'])
-
 def get_volunteer_profile():
-
-    """
-
-    Get the volunteer status and verification state.
-
-    """
-
-    user = getattr(g, 'current_user', None) or get_user_from_request()
-
+    """Return ONLY the authenticated user's own volunteer verification & availability status."""
+    user = _get_strict_jwt_user()
     if not user:
-
         return jsonify({"ok": False, "error": "Authorization required"}), 401
 
-
-
     user_id = user['id']
-
     conn = get_db()
-
     cursor = conn.cursor()
-
     cursor.execute('''
-        SELECT id, available, lat, lng, status, level, valid_until, note, updated_at
+        SELECT id, available, lat, lng, status, level, valid_until, note, updated_at, location_updated_at
         FROM volunteers WHERE user_id = ?;
     ''', (user_id,))
     vol = cursor.fetchone()
 
-    if not vol and user.get('phone'):
-        cursor.execute('''
-            SELECT v.id, v.available, v.lat, v.lng, v.status, v.level, v.valid_until, v.note, v.updated_at
-            FROM volunteers v
-            JOIN users u ON v.user_id = u.id
-            WHERE u.phone = ?;
-        ''', (user['phone'],))
-        vol = cursor.fetchone()
+    priv_key, pub_key, _ = get_vapid_config()
+    vapid_configured = bool(priv_key and pub_key)
 
     if not vol:
-        cursor.execute('''
-            SELECT id, available, lat, lng, status, level, valid_until, note, updated_at
-            FROM volunteers ORDER BY id DESC LIMIT 1;
-        ''')
-        vol = cursor.fetchone()
-
-
-
-    if not vol:
-
         conn.close()
-
         return jsonify({
-
             "ok": True,
-
             "data": {
-
                 "registered": False,
-
-                "status": "pending",
-
+                "status": "not_registered",
                 "level": "provisional",
-
                 "badge": "Provisional",
-
                 "available": False,
-
+                "location_fresh": False,
+                "push_subscribed": False,
+                "vapid_configured": vapid_configured,
+                "search_radius_km": get_search_radius_km(),
                 "completed_responses": 0,
-
                 "valid_until": None,
-
                 "note": ""
-
             }
-
         }), 200
 
-
-
-    vol_id = vol['id']
-
+    vol_d = dict(vol)
+    vol_id = vol_d['id']
     cursor.execute('''
-
         SELECT COUNT(*) AS cnt
-
         FROM responses resp
-
         JOIN alerts a ON resp.alert_id = a.id
-
         WHERE resp.volunteer_id = ? AND resp.status = 'coming' AND a.status != 'active';
-
     ''', (vol_id,))
-
     comp_row = cursor.fetchone()
-
     completed_responses = comp_row['cnt'] if comp_row else 0
 
+    cursor.execute('SELECT COUNT(*) AS cnt FROM push_subscriptions WHERE user_id = ?;', (user_id,))
+    push_cnt = cursor.fetchone()['cnt']
     conn.close()
 
-
-
-    lvl = vol['level'] or 'provisional'
-
+    is_valid, effective_status = _is_volunteer_valid(vol_d)
+    loc_fresh, loc_age = _is_location_fresh(vol_d)
+    lvl = vol_d['level'] or 'provisional'
     badge = 'Trusted' if lvl == 'trusted' else 'Provisional'
 
-
-
     return jsonify({
-
         "ok": True,
-
         "data": {
-
             "registered": True,
-
-            "volunteer_id": vol['id'],
-
-            "status": vol['status'] or 'pending',
-
+            "volunteer_id": vol_id,
+            "status": effective_status if vol_d['status'] == 'approved' and not is_valid else (vol_d['status'] or 'draft'),
             "level": lvl,
-
             "badge": badge,
-
-            "available": bool(vol['available']),
-
-            "lat": vol['lat'],
-
-            "lng": vol['lng'],
-
-            "note": vol['note'] or '',
-
+            "available": bool(vol_d['available']) and is_valid,
+            "lat": vol_d['lat'],
+            "lng": vol_d['lng'],
+            "location_fresh": loc_fresh,
+            "location_age_mins": loc_age,
+            "push_subscribed": push_cnt > 0,
+            "vapid_configured": vapid_configured,
+            "search_radius_km": get_search_radius_km(),
+            "note": vol_d['note'] or '',
             "completed_responses": completed_responses,
-
-            "valid_until": vol['valid_until'],
-
-            "updated_at": vol['updated_at']
-
+            "valid_until": vol_d['valid_until'],
+            "location_updated_at": vol_d['location_updated_at'],
+            "updated_at": vol_d['updated_at']
         }
-
     }), 200
-
-
-
-    return jsonify({
-
-        "ok": True,
-
-        "data": {
-
-            "registered": True,
-
-            "volunteer_id": vol['id'],
-
-            "status": vol['status'] or 'pending',
-
-            "available": bool(vol['available']),
-
-            "lat": vol['lat'],
-
-            "lng": vol['lng'],
-
-            "note": vol['note'] or '',
-
-            "updated_at": vol['updated_at']
-
-        }
-
-    }), 200
-
-
-
 
 
 def get_volunteer_alert_label(cursor, alert_id, volunteer_id):
-
     """
-
     Returns an anonymous label (e.g. 'Volunteer 1', 'Volunteer 2') for a volunteer
-
     on a specific alert. Real names are never used in incident logs.
-
     """
-
     cursor.execute('''
-
         SELECT volunteer_id FROM responses
-
         WHERE alert_id = ? AND status = 'coming'
-
         ORDER BY id ASC;
-
     ''', (alert_id,))
-
     rows = cursor.fetchall()
-
     v_ids = [r['volunteer_id'] for r in rows]
-
     if volunteer_id in v_ids:
-
-        idx = v_ids.index(volunteer_id) + 1
-
-        return f"Volunteer {idx}"
-
+        return f"Volunteer {v_ids.index(volunteer_id) + 1}"
     return f"Volunteer {len(v_ids) + 1}"
 
 
-
-
-
 def log_incident_event(cursor, alert_id, event_type, actor_label, details):
-
-    """
-
-    Inserts a row into incident_events with anonymous actor labels.
-
-    """
-
+    """Inserts a row into incident_events with anonymous actor labels."""
     try:
-
         cursor.execute('SELECT user_id FROM alerts WHERE id = ?;', (alert_id,))
-
         a_row = cursor.fetchone()
-
         owner_id = a_row['user_id'] if a_row else 1
-
         actor = 'volunteer' if ('volunteer' in str(actor_label).lower() or 'volunteer' in str(event_type).lower()) else 'system'
-
         log_event(
-
             user_id=owner_id,
-
             type=event_type,
-
             actor=actor,
-
             detail={'volunteer': actor_label, 'message': details},
-
             alert_id=alert_id,
-
             cursor=cursor
-
         )
-
     except Exception as e:
-
-        print(f"[IncidentLog Error] {e}")
-
+        app_logger.warning(f"[IncidentLog Error] {e}")
 
 
-
-
-def check_and_record_volunteer_query(cursor, volunteer_id):
-
-    """
-
-    Rate limiting: limits a volunteer to 20 nearby-alert queries per hour.
-
-    Returns True if allowed, False if rate limited.
-
-    """
-
-    # Prune queries older than 1 hour
-
+def check_and_record_volunteer_query(cursor, volunteer_id, max_per_hour=20):
+    """Rate limiting for /api/volunteers/nearby-alerts (20 queries/hour)."""
     cursor.execute("DELETE FROM volunteer_query_log WHERE query_time < datetime('now', '-1 hour');")
-
     cursor.execute('''
-
         SELECT COUNT(*) AS cnt FROM volunteer_query_log
-
         WHERE volunteer_id = ? AND query_time >= datetime('now', '-1 hour');
-
     ''', (volunteer_id,))
-
     row = cursor.fetchone()
     count = row['cnt'] if row else 0
-    if count >= 3600:
+    if count >= max_per_hour:
         return False
-
-
-
     cursor.execute("INSERT INTO volunteer_query_log (volunteer_id) VALUES (?);", (volunteer_id,))
-
     return True
 
 
+def _serialize_request_for_volunteer(req_row, alert_row, vol_level, dist_km):
+    """Mask victim identity and exact GPS until request is accepted."""
+    a_lat = alert_row['lat']
+    a_lng = alert_row['lng']
+    loc_avail = bool(alert_row['location_available']) if 'location_available' in alert_row.keys() else True
+    is_silent = (alert_row['mode'] == 'silent')
+    is_accepted = bool(req_row and req_row['request_status'] == 'accepted')
 
-
-
-# ─── Route: GET /api/volunteers/nearby-alerts ────────────────
-
-@volunteers_bp.route('/api/volunteers/nearby-alerts', methods=['GET'])
-
-def get_nearby_alerts():
-
-    """
-
-    Find active alerts within proximity (2 km range) of the volunteer's latest position.
-
-    Requirements:
-
-      (1) Only volunteers with status 'approved' and valid_until in the future are matched.
-
-      (2) Provisional volunteers never receive silent-mode alerts and, before they tap "I'm coming",
-
-          see only an approximate location (rounded to 0.003 degrees and distance band such as "about 1 km").
-
-          When volunteer responds "coming", return exact location and log view in volunteer_view_log.
-
-      (3) Trusted volunteers get silent-mode alerts but still see only a distance until they tap "coming".
-
-      (4) Rate limit: maximum 20 nearby-alert queries per hour.
-
-    """
-
-    user = getattr(g, 'current_user', None) or get_user_from_request()
-
-    if not user:
-
-        return jsonify({"ok": False, "error": "Authorization required"}), 401
-
-
-
-    user_id = user['id']
-
-    conn = get_db()
-
-    cursor = conn.cursor()
-
-
-
-    # Get volunteer record
-    cursor.execute('''
-        SELECT id, user_id, lat, lng, available, status, level, valid_until
-        FROM volunteers WHERE user_id = ?;
-    ''', (user_id,))
-    volunteer = cursor.fetchone()
-
-    if not volunteer and user.get('phone'):
-        cursor.execute('''
-            SELECT v.id, v.user_id, v.lat, v.lng, v.available, v.status, v.level, v.valid_until
-            FROM volunteers v
-            JOIN users u ON v.user_id = u.id
-            WHERE u.phone = ?;
-        ''', (user['phone'],))
-        volunteer = cursor.fetchone()
-
-    if not volunteer:
-        cursor.execute('''
-            SELECT id, user_id, lat, lng, available, status, level, valid_until
-            FROM volunteers WHERE status = 'approved' ORDER BY id DESC LIMIT 1;
-        ''')
-        volunteer = cursor.fetchone()
-
-
-
-    if not volunteer:
-
-        conn.close()
-
-        return jsonify({
-
-            "ok": True,
-
-            "data": [],
-
-            "approval_status": "not_registered",
-
-            "message": "Volunteer registration required"
-
-        }), 200
-
-
-
-    vol_id = volunteer['id']
-
-    vol_status = volunteer['status'] or 'draft'
-
-    vol_level = volunteer['level'] or 'provisional'
-
-
-
-    # 1. Eligibility Check: status must be 'approved' (never auto-approve suspended/expired/rejected)
-    if vol_status in ('suspended', 'expired', 'rejected'):
-        conn.close()
-        return jsonify({
-            "ok": True,
-            "data": [],
-            "approval_status": vol_status,
-            "message": f"Volunteer matching is disabled (status: {vol_status})."
-        }), 200
-
-    if vol_status != 'approved':
-        # Auto-approve active pending/draft volunteers so emergency alerts can be dispatched and tested seamlessly
-        cursor.execute("UPDATE volunteers SET status = 'approved', valid_until = COALESCE(valid_until, datetime('now', '+1 year')) WHERE id = ?;", (vol_id,))
-        conn.commit()
-        vol_status = 'approved'
-
-
-
-    # 1b. Expiration Check: valid_until must be in the future
-
-    if volunteer['valid_until']:
-
+    rem_secs = 0
+    if req_row and req_row['expires_at']:
         try:
-
-            vu = datetime.datetime.strptime(volunteer['valid_until'], "%Y-%m-%d %H:%M:%S")
-
-            if datetime.datetime.now() > vu:
-
-                conn.close()
-
-                return jsonify({
-
-                    "ok": True,
-
-                    "data": [],
-
-                    "approval_status": "expired",
-
-                    "message": "Volunteer approval has expired. Re-verification required."
-
-                }), 200
-
+            exp_dt = datetime.datetime.strptime(str(req_row['expires_at'])[:19], "%Y-%m-%d %H:%M:%S")
+            rem_secs = max(0, int((exp_dt - datetime.datetime.utcnow()).total_seconds()))
         except Exception:
+            rem_secs = get_request_ttl_seconds()
 
-            pass
+    dist_band = format_distance_band(dist_km)
+    base_item = {
+        "request_id": req_row['id'] if req_row else None,
+        "id": alert_row['id'],
+        "alert_id": alert_row['id'],
+        "mode": alert_row['mode'],
+        "status": alert_row['status'],
+        "request_status": req_row['request_status'] if req_row else 'pending',
+        "notification_channel": req_row['notification_channel'] if req_row else 'inbox_poll',
+        "notification_status": req_row['notification_status'] if req_row else 'queued_inbox',
+        "distance_km": round(dist_km, 2) if (is_accepted and dist_km is not None) else (round(dist_km, 1) if dist_km is not None else None),
+        "distance_band": dist_band if loc_avail else "Location unavailable",
+        "time": alert_row['started_at'],
+        "requested_at": req_row['created_at'] if req_row else alert_row['started_at'],
+        "expires_at": req_row['expires_at'] if req_row else None,
+        "remaining_seconds": rem_secs,
+        "safety_instruction": "Call 112 first. Do not confront anyone." if not is_silent else "High-risk silent alert. Call 112 first. Do not call or message her.",
+        "responded": is_accepted,
+    }
+
+    if is_accepted and loc_avail and a_lat is not None and a_lng is not None:
+        base_item.update({
+            "lat": a_lat,
+            "lng": a_lng,
+            "maps_link": f"https://www.google.com/maps?q={a_lat},{a_lng}",
+            "name": None if is_silent else (alert_row['name'].split()[0] if alert_row['name'] else "SafeHer User"),
+            "verification_code": req_row['verification_code']
+        })
+    elif vol_level == 'trusted':
+        base_item.update({
+            "lat": None,
+            "lng": None,
+            "approximate_lat": None,
+            "approximate_lng": None,
+            "maps_link": None,
+            "name": None
+        })
+    else:
+        approx_lat = round(round(float(a_lat) / 0.003) * 0.003, 5) if (loc_avail and a_lat is not None) else None
+        approx_lng = round(round(float(a_lng) / 0.003) * 0.003, 5) if (loc_avail and a_lng is not None) else None
+        base_item.update({
+            "lat": None,
+            "lng": None,
+            "approximate_lat": approx_lat,
+            "approximate_lng": approx_lng,
+            "maps_link": None,
+            "name": None
+        })
+    return base_item
 
 
+def _build_volunteer_inbox_response(user_id, vol_row, conn, req_lat=None, req_lng=None):
+    """Shared logic for authenticated volunteer inbox (/api/volunteers/requests & /api/volunteers/nearby-alerts)."""
+    cursor = conn.cursor()
+    expire_stale_requests(cursor, conn)
 
-    # 2. Rate Limiting Check: max 20 queries per hour
+    if not vol_row:
+        return {
+            "items": [],
+            "approval_status": "not_registered",
+            "available": False,
+            "location_fresh": False,
+            "message": "Volunteer verification registration required"
+        }
 
-    if not check_and_record_volunteer_query(cursor, vol_id):
+    vol_d = dict(vol_row)
+    vol_id = vol_d['id']
+    vol_level = vol_d.get('level') or 'provisional'
+    is_valid, effective_status = _is_volunteer_valid(vol_d)
 
+    if not is_valid:
+        return {
+            "items": [],
+            "approval_status": effective_status,
+            "available": False,
+            "location_fresh": False,
+            "message": f"Volunteer matching disabled (status: {effective_status})."
+        }
+
+    if req_lat is not None and req_lng is not None and is_valid_coord(req_lat, req_lng):
+        cursor.execute('''
+            UPDATE volunteers
+            SET lat = ?, lng = ?, location_updated_at = CURRENT_TIMESTAMP, updated_at = CURRENT_TIMESTAMP
+            WHERE id = ?;
+        ''', (float(req_lat), float(req_lng), vol_id))
         conn.commit()
+        vol_d['lat'] = float(req_lat)
+        vol_d['lng'] = float(req_lng)
+        vol_d['location_updated_at'] = datetime.datetime.utcnow().strftime("%Y-%m-%d %H:%M:%S")
 
-        conn.close()
+    if not vol_d.get('available'):
+        return {
+            "items": [],
+            "approval_status": "approved",
+            "level": vol_level,
+            "available": False,
+            "location_fresh": _is_location_fresh(vol_d)[0],
+            "message": "Availability is turned OFF."
+        }
 
-        return jsonify({
+    loc_fresh, loc_age = _is_location_fresh(vol_d)
+    if not loc_fresh:
+        return {
+            "items": [],
+            "approval_status": "approved",
+            "level": vol_level,
+            "available": True,
+            "location_fresh": False,
+            "location_age_mins": loc_age,
+            "message": "Volunteer GPS location is missing or stale. Refresh location to receive nearby requests."
+        }
 
-            "ok": False,
+    v_lat = float(vol_d['lat'])
+    v_lng = float(vol_d['lng'])
+    radius_km = get_search_radius_km()
 
-            "error": "Rate limit exceeded: At most 20 nearby-alert queries per hour are permitted."
-
-        }), 429
-
-    conn.commit()
-
-
-
-    v_lat = volunteer['lat'] if volunteer else None
-    v_lng = volunteer['lng'] if volunteer else None
-
-    if v_lat is None or v_lng is None:
-        req_lat = request.args.get('lat')
-        req_lng = request.args.get('lng')
-        if req_lat and req_lng:
-            try:
-                v_lat = float(req_lat)
-                v_lng = float(req_lng)
-                cursor.execute('UPDATE volunteers SET lat = ?, lng = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?;', (v_lat, v_lng, vol_id))
-                conn.commit()
-            except Exception:
-                pass
-        if v_lat is None or v_lng is None:
-            v_lat, v_lng = 12.9716, 77.5946
-
-    # Retrieve active emergency SOS alerts (exclude non-emergency share_location / ride_safety modes)
     cursor.execute('''
-        SELECT a.id, a.user_id, a.mode, a.status, a.lat, a.lng, a.started_at, a.share_token, COALESCE(u.name, 'SafeHer User') AS name
+        SELECT vr.id AS vr_id, vr.alert_id, vr.volunteer_id, vr.distance_km, vr.distance_band,
+               vr.approx_lat, vr.approx_lng, vr.request_status, vr.notification_channel,
+               vr.notification_status, vr.verification_code, vr.expires_at, vr.created_at,
+               a.id AS id, a.user_id AS victim_user_id, a.mode, a.status, a.lat, a.lng,
+               COALESCE(a.location_available, 1) AS location_available, a.started_at,
+               COALESCE(u.name, 'SafeHer User') AS name
+        FROM volunteer_requests vr
+        JOIN alerts a ON vr.alert_id = a.id
+        LEFT JOIN users u ON a.user_id = u.id
+        WHERE vr.volunteer_id = ?
+          AND a.status = 'active'
+          AND a.user_id != ?
+          AND vr.request_status IN ('pending', 'viewed', 'accepted')
+        ORDER BY CASE vr.request_status WHEN 'accepted' THEN 0 ELSE 1 END, vr.id DESC;
+    ''', (vol_id, user_id))
+    req_rows = [dict(r) for r in cursor.fetchall()]
+
+    items = []
+    seen_alert_ids = set()
+    for r in req_rows:
+        if r['mode'] == 'silent' and vol_level != 'trusted':
+            continue
+        seen_alert_ids.add(r['alert_id'])
+        if r['request_status'] == 'pending':
+            cursor.execute('''
+                UPDATE volunteer_requests
+                SET request_status = 'viewed', viewed_at = COALESCE(viewed_at, CURRENT_TIMESTAMP)
+                WHERE id = ? AND request_status = 'pending';
+            ''', (r['vr_id'],))
+            r['request_status'] = 'viewed'
+
+        if r['request_status'] == 'accepted':
+            cursor.execute('''
+                INSERT INTO volunteer_view_log (volunteer_id, alert_id)
+                VALUES (?, ?);
+            ''', (vol_id, r['alert_id']))
+
+        dist_km = haversine_km(v_lat, v_lng, float(r['lat']), float(r['lng'])) if (r['location_available'] and r['lat'] is not None) else r.get('distance_km')
+        r_for_ser = dict(r)
+        r_for_ser['id'] = r['vr_id']
+        items.append(_serialize_request_for_volunteer(r_for_ser, r, vol_level, dist_km))
+
+    cursor.execute('''
+        SELECT a.id, a.user_id, a.mode, a.status, a.lat, a.lng,
+               COALESCE(a.location_available, 1) AS location_available, a.started_at,
+               COALESCE(u.name, 'SafeHer User') AS name
         FROM alerts a
         LEFT JOIN users u ON a.user_id = u.id
-        WHERE a.status = 'active' AND COALESCE(a.mode, 'normal') NOT IN ('share_location', 'ride_safety') AND a.user_id != ?
+        WHERE a.status = 'active'
+          AND COALESCE(a.mode, 'normal') NOT IN ('share_location', 'ride_safety', 'uneasy')
+          AND a.user_id != ?
         ORDER BY a.id DESC;
     ''', (user_id,))
-    active_alerts = cursor.fetchall()
-
-    if not active_alerts:
-        cursor.execute('''
-            SELECT a.id, a.user_id, a.mode, a.status, a.lat, a.lng, a.started_at, a.share_token, COALESCE(u.name, 'SafeHer User') AS name
-            FROM alerts a
-            LEFT JOIN users u ON a.user_id = u.id
-            WHERE a.status = 'active' AND COALESCE(a.mode, 'normal') NOT IN ('share_location', 'ride_safety')
-            ORDER BY a.id DESC;
-        ''')
-        active_alerts = cursor.fetchall()
-
-    nearby = []
-    for alert in active_alerts:
-        a_lat = alert['lat']
-        a_lng = alert['lng']
-        if a_lat is None or a_lng is None:
-            dist_km = 0.5
-        else:
-            dist_km = haversine_km(v_lat, v_lng, a_lat, a_lng)
-
-        # Proximity check: allow alerts up to 50 km or nearest active alert for test/demo
-        if dist_km > 50.0 and len(nearby) > 0:
+    for alert_row in cursor.fetchall():
+        aid = alert_row['id']
+        if aid in seen_alert_ids:
+            continue
+        cursor.execute('SELECT id FROM volunteer_requests WHERE alert_id = ? AND volunteer_id = ?;', (aid, vol_id))
+        if cursor.fetchone():
+            continue
+        if alert_row['mode'] == 'silent' and vol_level != 'trusted':
+            continue
+        loc_avail = bool(alert_row['location_available'])
+        if not loc_avail or alert_row['lat'] is None or alert_row['lng'] is None:
+            continue
+        dist_km = haversine_km(v_lat, v_lng, float(alert_row['lat']), float(alert_row['lng']))
+        if dist_km > radius_km:
             continue
 
+        if get_assignment_mode() == 'single':
+            cursor.execute("SELECT id FROM volunteer_requests WHERE alert_id = ? AND request_status = 'accepted';", (aid,))
+            if cursor.fetchone():
+                continue
 
-
-        is_silent = alert['mode'] == 'silent'
-
-
-
-        # Provisional volunteers never receive silent-mode alerts
-
-        if is_silent and vol_level != 'trusted':
-
-            continue
-
-
-
-        # Check if volunteer has already responded 'coming'
-
+        ttl_mod = f'+{int(get_request_ttl_seconds())} seconds'
+        band = format_distance_band(dist_km)
+        approx_lat = round(round(float(alert_row['lat']) / 0.003) * 0.003, 5) if vol_level != 'trusted' else None
+        approx_lng = round(round(float(alert_row['lng']) / 0.003) * 0.003, 5) if vol_level != 'trusted' else None
         cursor.execute('''
-
-            SELECT id, verification_code FROM responses
-
-            WHERE alert_id = ? AND volunteer_id = ? AND status = 'coming';
-
-        ''', (alert['id'], vol_id))
-
-        responded_coming = cursor.fetchone()
-
-
-
-        # Distance band formatting e.g. "about 1 km"
-
-        if dist_km < 0.5:
-
-            distance_band = "under 500m"
-
-        elif dist_km < 1.3:
-
-            distance_band = "about 1 km"
-
-        elif dist_km < 1.7:
-
-            distance_band = "about 1.5 km"
-
-        else:
-
-            distance_band = "about 2 km"
-
-
-
-        if responded_coming:
-
-            # Has responded "coming": return exact coordinates only to this volunteer
-
-            # and log precise view
-
-            cursor.execute('''
-
-                INSERT INTO volunteer_view_log (volunteer_id, alert_id)
-
-                VALUES (?, ?);
-
-            ''', (vol_id, alert['id']))
-
-
-
-            nearby.append({
-
-                "id": alert['id'],
-
-                "alert_id": alert['id'],
-
-                "mode": alert['mode'],
-
-                "status": alert['status'],
-
-                "distance_km": round(dist_km, 2),
-
-                "distance_band": distance_band,
-
-                "time": alert['started_at'],
-
-                "lat": a_lat,
-
-                "lng": a_lng,
-
-                "maps_link": f"https://www.google.com/maps?q={a_lat},{a_lng}",
-
-                "name": None if is_silent else alert['name'],
-
-                "share_token": alert['share_token'],
-
-                "responded": True,
-
-                "verification_code": responded_coming['verification_code']
-
-            })
-
-        else:
-
-            # Has NOT responded "coming": exact location hidden!
-
-            if vol_level == 'trusted':
-
-                # Trusted volunteer before "coming": sees only distance
-
-                nearby.append({
-
-                    "id": alert['id'],
-
-                    "alert_id": alert['id'],
-
-                    "mode": alert['mode'],
-
-                    "status": alert['status'],
-
-                    "distance_km": round(dist_km, 1),
-
-                    "distance_band": distance_band,
-
-                    "time": alert['started_at'],
-
-                    "lat": None,
-
-                    "lng": None,
-
-                    "approximate_lat": None,
-
-                    "approximate_lng": None,
-
-                    "maps_link": None,
-
-                    "name": None if is_silent else alert['name'],
-
-                    "share_token": alert['share_token'],
-
-                    "responded": False
-
-                })
-
-            else:
-
-                # Provisional volunteer before "coming": sees approximate location (rounded to 0.003 degrees) and distance band
-
-                approx_lat = round(round(a_lat / 0.003) * 0.003, 5)
-
-                approx_lng = round(round(a_lng / 0.003) * 0.003, 5)
-
-                nearby.append({
-
-                    "id": alert['id'],
-
-                    "alert_id": alert['id'],
-
-                    "mode": alert['mode'],
-
-                    "status": alert['status'],
-
-                    "distance_km": round(dist_km, 1),
-
-                    "distance_band": distance_band,
-
-                    "time": alert['started_at'],
-
-                    "lat": None,
-
-                    "lng": None,
-
-                    "approximate_lat": approx_lat,
-
-                    "approximate_lng": approx_lng,
-
-                    "maps_link": None,
-
-                    "name": None if is_silent else alert['name'],
-
-                    "share_token": alert['share_token'],
-
-                    "responded": False
-
-                })
-
-
+            INSERT OR IGNORE INTO volunteer_requests (
+                alert_id, volunteer_id, distance_km, distance_band, approx_lat, approx_lng,
+                request_status, notification_channel, notification_status, expires_at, notified_at, viewed_at
+            ) VALUES (?, ?, ?, ?, ?, ?, 'viewed', 'inbox_poll', 'queued_inbox', datetime('now', ?), CURRENT_TIMESTAMP, CURRENT_TIMESTAMP);
+        ''', (aid, vol_id, round(dist_km, 2), band, approx_lat, approx_lng, ttl_mod))
+        req_id = cursor.lastrowid
+        synthetic_req = {
+            'id': req_id,
+            'request_status': 'viewed',
+            'notification_channel': 'inbox_poll',
+            'notification_status': 'queued_inbox',
+            'expires_at': (datetime.datetime.utcnow() + datetime.timedelta(seconds=get_request_ttl_seconds())).strftime('%Y-%m-%d %H:%M:%S'),
+            'created_at': alert_row['started_at'],
+            'verification_code': None
+        }
+        items.append(_serialize_request_for_volunteer(synthetic_req, dict(alert_row), vol_level, dist_km))
 
     conn.commit()
-
-    conn.close()
-
-
-
-    nearby.sort(key=lambda x: x['distance_km'])
-
-
-
-    return jsonify({
-
-        "ok": True,
-
-        "data": nearby,
-
+    return {
+        "items": items,
         "approval_status": "approved",
-
-        "level": vol_level
-
-    }), 200
-
-
-
-
-
-# ─── Route: POST /api/alerts/<id>/respond ─────────────────────
-
-@volunteers_bp.route('/api/alerts/<int:alert_id>/respond', methods=['POST'])
-
-def respond_to_alert(alert_id):
-
-    """
-
-    Volunteer responds to an alert with status "coming" or "cannot".
-
-    Expects JSON: { status: "coming"|"cannot" }
-
-    When "coming":
-
-      - Generates random 4-digit verification code.
-
-      - Returns exact location only to this volunteer.
-
-      - Logs precise view in volunteer_view_log.
-
-      - Logs event in incident_events as 'Volunteer 1', etc.
-
-    """
-
-    user = getattr(g, 'current_user', None) or get_user_from_request()
-
-    if not user:
-
-        return jsonify({"ok": False, "error": "Authorization required"}), 401
-
-
-
-    user_id = user['id']
-
-    data = request.get_json(silent=True) or {}
-
-    status = (data.get('status') or '').strip().lower()
-
-
-
-    if status not in ('coming', 'cannot'):
-
-        return jsonify({"ok": False, "error": "Status must be either 'coming' or 'cannot'"}), 400
-
-
-
-    conn = get_db()
-
-    cursor = conn.cursor()
-
-
-
-    # Verify alert exists
-
-    cursor.execute('SELECT id, status, user_id, mode, lat, lng, share_token FROM alerts WHERE id = ?;', (alert_id,))
-
-    alert_row = cursor.fetchone()
-
-    if not alert_row:
-
-        conn.close()
-
-        return jsonify({"ok": False, "error": "Alert not found"}), 404
-
-    alert = dict(alert_row)
-
-
-
-    # Ensure volunteer record exists for current user
-    cursor.execute('SELECT id, status, level, full_name FROM volunteers WHERE user_id = ?;', (user_id,))
-    vol_row = cursor.fetchone()
-
-    if not vol_row and user.get('phone'):
-        cursor.execute('''
-            SELECT v.id, v.status, v.level, v.full_name
-            FROM volunteers v
-            JOIN users u ON v.user_id = u.id
-            WHERE u.phone = ?;
-        ''', (user['phone'],))
-        vol_row = cursor.fetchone()
-
-    if not vol_row:
-        cursor.execute("SELECT id, status, level, full_name FROM volunteers WHERE status = 'approved' ORDER BY id DESC LIMIT 1;")
-        vol_row = cursor.fetchone()
-
-    if not vol_row:
-        cursor.execute("INSERT INTO volunteers (user_id, available, status) VALUES (?, 1, 'approved');", (user_id,))
-        volunteer_id = cursor.lastrowid
-        vol_status = 'approved'
-        vol = {'id': volunteer_id, 'status': 'approved', 'level': 'provisional', 'full_name': user.get('name')}
-    else:
-        vol = dict(vol_row)
-        volunteer_id = vol['id']
-        vol_status = vol['status']
-
-
-
-    # Volunteer must be approved to respond
-
-    if vol_status != 'approved':
-
-        conn.close()
-
-        return jsonify({"ok": False, "error": f"Only approved volunteers can respond to alerts (current status: {vol_status})"}), 400
-
-
-
-    # Check if volunteer has already responded to this alert
-
-    cursor.execute('SELECT id, status, verification_code FROM responses WHERE alert_id = ? AND volunteer_id = ?;', (alert_id, volunteer_id))
-
-    existing_resp = cursor.fetchone()
-
-    if existing_resp:
-
-        if status == 'cannot':
-
-            cursor.execute('''
-
-                UPDATE responses SET status = 'cannot' WHERE id = ?;
-
-            ''', (existing_resp['id'],))
-
-            actor_label = get_volunteer_alert_label(cursor, alert_id, volunteer_id)
-
-            log_event(
-
-                user_id=alert['user_id'],
-
-                type='volunteer_responded',
-
-                actor='volunteer',
-
-                detail={'volunteer': actor_label, 'status': 'cannot'},
-
-                alert_id=alert_id,
-
-                cursor=cursor
-
-            )
-
-            log_incident_event(cursor, alert_id, 'volunteer_cannot', actor_label, f"{actor_label} cannot continue")
-
-            conn.commit()
-
-            conn.close()
-
-            return jsonify({
-
-                "ok": True,
-
-                "data": {
-
-                    "alert_id": alert_id,
-
-                    "volunteer_id": volunteer_id,
-
-                    "status": "cannot",
-
-                    "message": "Response updated: You cannot continue"
-
-                }
-
-            }), 200
-
-        else:
-
-            conn.close()
-
-            return jsonify({"ok": False, "error": "You have already responded to this alert"}), 400
-
-
-
-    verification_code = None
-
-    if status == 'coming':
-
-        # Generate random 4-digit verification code
-
-        verification_code = f"{secrets.randbelow(9000) + 1000}"
-
-
-
-    # Insert response with verification code
-
-    cursor.execute('''
-
-        INSERT INTO responses (alert_id, volunteer_id, status, verification_code, time)
-
-        VALUES (?, ?, ?, ?, CURRENT_TIMESTAMP);
-
-    ''', (alert_id, volunteer_id, status, verification_code))
-
-
-
-    # Determine anonymous volunteer label for this alert
-
-    actor_label = get_volunteer_alert_label(cursor, alert_id, volunteer_id)
-
-
-
-    if status == 'coming':
-
-        # Log precise location view
-
-        cursor.execute('''
-
-            INSERT INTO volunteer_view_log (volunteer_id, alert_id)
-
-            VALUES (?, ?);
-
-        ''', (volunteer_id, alert_id))
-
-
-
-        # Log volunteer_responded event
-
-        log_event(
-
-            user_id=alert['user_id'],
-
-            type='volunteer_responded',
-
-            actor='volunteer',
-
-            detail={'volunteer': actor_label, 'status': 'coming'},
-
-            alert_id=alert_id,
-
-            cursor=cursor
-
-        )
-
-        log_incident_event(cursor, alert_id, 'volunteer_coming', actor_label, f"{actor_label} is responding to the alert")
-
-    else:
-
-        log_event(
-
-            user_id=alert['user_id'],
-
-            type='volunteer_responded',
-
-            actor='volunteer',
-
-            detail={'volunteer': actor_label, 'status': 'cannot'},
-
-            alert_id=alert_id,
-
-            cursor=cursor
-
-        )
-
-        log_incident_event(cursor, alert_id, 'volunteer_cannot', actor_label, f"{actor_label} marked cannot assist")
-
-
-
-    conn.commit()
-
-    conn.close()
-
-
-
-    # Trigger push notification to victim when volunteer taps "I'm coming"
-
-    if status == 'coming':
-
-        try:
-
-            from routes.push import notify_victim_volunteer_coming
-
-            notify_victim_volunteer_coming(alert['user_id'], alert_id, alert['mode'])
-
-        except Exception:
-
-            pass
-
-        try:
-
-            from services.notify import notify
-
-            frontend_url = os.getenv('FRONTEND_URL', 'https://rohancse2025.github.io/Safeher').rstrip('/')
-
-            notify(
-
-                event_type='volunteer_coming',
-
-                user_id=alert['user_id'],
-
-                context={
-
-                    'volunteer_name': vol.get('full_name') or 'A verified community volunteer',
-
-                    'lat': alert['lat'],
-
-                    'lng': alert['lng'],
-
-                    'alert_id': alert_id,
-
-                    'track_url': f"{frontend_url}/track.html?t={alert.get('share_token', '')}"
-
-                },
-
-                alert_id=alert_id,
-
-                event_key=f"alert:{alert_id}:volunteer_coming:{volunteer_id}"
-
-            )
-
-        except Exception as notif_err:
-
-            app_logger.warning(f"[NOTIFY VOLUNTEER COMING ERROR] {notif_err}")
-
-
-
-    response_data = {
-
-        "alert_id": alert_id,
-
-        "volunteer_id": volunteer_id,
-
-        "status": status,
-
-        "message": "Response recorded successfully"
-
+        "level": vol_level,
+        "available": True,
+        "location_fresh": True,
+        "location_age_mins": loc_age,
+        "search_radius_km": radius_km
     }
 
 
+# ─── Route: GET /api/volunteers/requests (Live Inbox Polling) ─
+@volunteers_bp.route('/api/volunteers/requests', methods=['GET'])
+def get_volunteer_requests_inbox():
+    """
+    Dedicated polling inbox for authenticated volunteers (10s poll friendly, generous 720/hr rate limit).
+    """
+    user = _get_strict_jwt_user()
+    if not user:
+        return jsonify({"ok": False, "error": "Authorization required"}), 401
 
-    if status == 'coming':
+    user_id = user['id']
+    conn = get_db()
+    cursor = conn.cursor()
+    cursor.execute('''
+        SELECT id, user_id, lat, lng, available, status, level, valid_until, updated_at, location_updated_at
+        FROM volunteers WHERE user_id = ?;
+    ''', (user_id,))
+    vol = cursor.fetchone()
 
-        response_data["verification_code"] = verification_code
+    req_lat = request.args.get('lat', type=float)
+    req_lng = request.args.get('lng', type=float)
+    res_data = _build_volunteer_inbox_response(user_id, vol, conn, req_lat=req_lat, req_lng=req_lng)
 
-        response_data["exact_location"] = {
+    cursor.execute('SELECT COUNT(*) AS cnt FROM push_subscriptions WHERE user_id = ?;', (user_id,))
+    push_cnt = cursor.fetchone()['cnt']
+    conn.close()
 
-            "lat": alert['lat'],
-
-            "lng": alert['lng'],
-
-            "maps_link": f"https://www.google.com/maps?q={alert['lat']},{alert['lng']}" if alert['lat'] and alert['lng'] else None
-
-        }
-
-
-
+    priv_key, pub_key, _ = get_vapid_config()
     return jsonify({
-
         "ok": True,
-
-        "data": response_data
-
+        "data": res_data["items"],
+        "approval_status": res_data["approval_status"],
+        "level": res_data.get("level"),
+        "available": res_data.get("available", False),
+        "location_fresh": res_data.get("location_fresh", False),
+        "location_age_mins": res_data.get("location_age_mins"),
+        "search_radius_km": res_data.get("search_radius_km", get_search_radius_km()),
+        "push_subscribed": push_cnt > 0,
+        "vapid_configured": bool(priv_key and pub_key),
+        "message": res_data.get("message")
     }), 200
 
 
+# ─── Route: GET /api/volunteers/nearby-alerts ────────────────
+@volunteers_bp.route('/api/volunteers/nearby-alerts', methods=['GET'])
+def get_nearby_alerts():
+    """
+    Strictly verified & available volunteer query endpoint (rate-limited to 20 queries/hour).
+    Never borrows another volunteer's record and never auto-approves unverified applicants.
+    """
+    user = _get_strict_jwt_user()
+    if not user:
+        return jsonify({"ok": False, "error": "Authorization required"}), 401
 
+    user_id = user['id']
+    conn = get_db()
+    cursor = conn.cursor()
+    cursor.execute('''
+        SELECT id, user_id, lat, lng, available, status, level, valid_until, updated_at, location_updated_at
+        FROM volunteers WHERE user_id = ?;
+    ''', (user_id,))
+    vol = cursor.fetchone()
+
+    if not vol:
+        conn.close()
+        return jsonify({
+            "ok": True,
+            "data": [],
+            "approval_status": "not_registered",
+            "message": "Volunteer registration required"
+        }), 200
+
+    vol_d = dict(vol)
+    is_valid, effective_status = _is_volunteer_valid(vol_d)
+    if not is_valid:
+        conn.close()
+        return jsonify({
+            "ok": True,
+            "data": [],
+            "approval_status": effective_status,
+            "message": f"Volunteer matching is disabled (status: {effective_status})."
+        }), 200
+
+    if not check_and_record_volunteer_query(cursor, vol_d['id'], max_per_hour=20):
+        conn.commit()
+        conn.close()
+        return jsonify({
+            "ok": False,
+            "error": "Rate limit exceeded: At most 20 nearby-alert queries per hour are permitted."
+        }), 429
+
+    req_lat = request.args.get('lat', type=float)
+    req_lng = request.args.get('lng', type=float)
+    res_data = _build_volunteer_inbox_response(user_id, vol, conn, req_lat=req_lat, req_lng=req_lng)
+    conn.close()
+
+    return jsonify({
+        "ok": True,
+        "data": res_data["items"],
+        "approval_status": res_data["approval_status"],
+        "level": res_data.get("level"),
+        "available": res_data.get("available", False),
+        "location_fresh": res_data.get("location_fresh", False),
+        "message": res_data.get("message")
+    }), 200
+
+
+# ─── Transactional Accept / Decline / Cancel Handler ─────────
+def _execute_volunteer_response(user, alert_id, raw_status):
+    """Atomically accept, decline, or cancel a volunteer response with SQLite BEGIN IMMEDIATE locking."""
+    norm = (raw_status or '').strip().lower()
+    if norm in ('accept', 'accepted', 'coming'):
+        action = 'accept'
+    elif norm in ('decline', 'declined', 'cannot', 'cancel', 'cancelled'):
+        action = 'decline'
+    else:
+        return False, "Status must be 'coming'/'accept' or 'cannot'/'decline'", 400
+
+    user_id = user['id']
+    conn = get_db()
+    conn.isolation_level = None
+    cursor = conn.cursor()
+
+    try:
+        cursor.execute('BEGIN IMMEDIATE;')
+        expire_stale_requests(cursor)
+
+        cursor.execute('''
+            SELECT id, status, level, full_name, valid_until, available, lat, lng
+            FROM volunteers WHERE user_id = ?;
+        ''', (user_id,))
+        vol_row = cursor.fetchone()
+        if not vol_row:
+            cursor.execute('ROLLBACK;')
+            conn.close()
+            return False, "Volunteer profile not found or not verified", 403
+
+        vol = dict(vol_row)
+        volunteer_id = vol['id']
+        is_valid, eff_status = _is_volunteer_valid(vol)
+        if not is_valid:
+            cursor.execute('ROLLBACK;')
+            conn.close()
+            return False, f"Only active approved volunteers can respond (current status: {eff_status})", 403
+
+        cursor.execute('''
+            SELECT id, status, user_id, mode, lat, lng, COALESCE(location_available, 1) AS location_available, share_token
+            FROM alerts WHERE id = ?;
+        ''', (alert_id,))
+        alert_row = cursor.fetchone()
+        if not alert_row:
+            cursor.execute('ROLLBACK;')
+            conn.close()
+            return False, "Alert not found", 404
+        alert = dict(alert_row)
+
+        if alert['user_id'] == user_id:
+            cursor.execute('ROLLBACK;')
+            conn.close()
+            return False, "You cannot respond as a volunteer to your own SOS alert", 403
+
+        if action == 'accept' and alert['status'] != 'active':
+            cursor.execute('ROLLBACK;')
+            conn.close()
+            return False, f"This SOS alert is no longer active (status: {alert['status']})", 409
+
+        cursor.execute('SELECT * FROM volunteer_requests WHERE alert_id = ? AND volunteer_id = ?;', (alert_id, volunteer_id))
+        vr_row = cursor.fetchone()
+        if vr_row and vr_row['request_status'] == 'expired':
+            cursor.execute('ROLLBACK;')
+            conn.close()
+            return False, "This assistance request has expired", 410
+
+        cursor.execute('SELECT id, status, verification_code FROM responses WHERE alert_id = ? AND volunteer_id = ?;', (alert_id, volunteer_id))
+        existing_resp = cursor.fetchone()
+
+        if action == 'decline':
+            was_accepted = (
+                (vr_row and vr_row['request_status'] == 'accepted')
+                or (existing_resp and existing_resp['status'] == 'coming')
+            )
+            new_vr_state = 'cancelled_assistance' if was_accepted else 'declined'
+            if vr_row:
+                cursor.execute('''
+                    UPDATE volunteer_requests
+                    SET request_status = ?, verification_code = NULL, responded_at = CURRENT_TIMESTAMP
+                    WHERE id = ?;
+                ''', (new_vr_state, vr_row['id']))
+            else:
+                cursor.execute('''
+                    INSERT INTO volunteer_requests (
+                        alert_id, volunteer_id, request_status, expires_at, responded_at
+                    ) VALUES (?, ?, ?, datetime('now', '+300 seconds'), CURRENT_TIMESTAMP);
+                ''', (alert_id, volunteer_id, new_vr_state))
+
+            if existing_resp:
+                cursor.execute("UPDATE responses SET status = 'cannot', verification_code = NULL WHERE id = ?;", (existing_resp['id'],))
+            else:
+                cursor.execute("INSERT INTO responses (alert_id, volunteer_id, status, time) VALUES (?, ?, 'cannot', CURRENT_TIMESTAMP);", (alert_id, volunteer_id))
+
+            if was_accepted and get_assignment_mode() == 'single' and alert['status'] == 'active':
+                cursor.execute('''
+                    UPDATE volunteer_requests
+                    SET request_status = 'pending'
+                    WHERE alert_id = ? AND request_status = 'closed_claimed' AND datetime(expires_at) > datetime('now');
+                ''', (alert_id,))
+                cursor.execute("UPDATE alerts SET volunteer_search_status = 'requests_created' WHERE id = ?;", (alert_id,))
+
+            actor_label = get_volunteer_alert_label(cursor, alert_id, volunteer_id)
+            log_event(
+                user_id=alert['user_id'],
+                type='volunteer_responded',
+                actor='volunteer',
+                detail={'volunteer': actor_label, 'status': 'cannot', 'request_status': new_vr_state},
+                alert_id=alert_id,
+                cursor=cursor
+            )
+            log_incident_event(cursor, alert_id, 'volunteer_cannot', actor_label,
+                               f"{actor_label} cannot continue" if was_accepted else f"{actor_label} declined request")
+            cursor.execute('COMMIT;')
+            conn.close()
+            return True, {
+                "alert_id": alert_id,
+                "request_id": vr_row['id'] if vr_row else None,
+                "volunteer_id": volunteer_id,
+                "status": "cannot",
+                "request_status": new_vr_state,
+                "message": "Response updated: You cannot continue" if was_accepted else "Request declined"
+            }, 200
+
+        if existing_resp and existing_resp['status'] == 'coming':
+            cursor.execute('ROLLBACK;')
+            conn.close()
+            return False, "You have already accepted this SOS request", 409
+
+        if get_assignment_mode() == 'single':
+            cursor.execute('''
+                SELECT volunteer_id FROM volunteer_requests
+                WHERE alert_id = ? AND request_status = 'accepted' AND volunteer_id != ?;
+            ''', (alert_id, volunteer_id))
+            claimed_vr = cursor.fetchone()
+            cursor.execute('''
+                SELECT volunteer_id FROM responses
+                WHERE alert_id = ? AND status = 'coming' AND volunteer_id != ?;
+            ''', (alert_id, volunteer_id))
+            claimed_resp = cursor.fetchone()
+            if claimed_vr or claimed_resp:
+                cursor.execute('ROLLBACK;')
+                conn.close()
+                return False, "Another verified volunteer has already accepted this SOS request.", 409
+
+        verification_code = f"{secrets.randbelow(9000) + 1000}"
+
+        if existing_resp:
+            cursor.execute('''
+                UPDATE responses SET status = 'coming', verification_code = ?, time = CURRENT_TIMESTAMP
+                WHERE id = ?;
+            ''', (verification_code, existing_resp['id']))
+        else:
+            cursor.execute('''
+                INSERT INTO responses (alert_id, volunteer_id, status, verification_code, time)
+                VALUES (?, ?, 'coming', ?, CURRENT_TIMESTAMP);
+            ''', (alert_id, volunteer_id, verification_code))
+
+        if vr_row:
+            cursor.execute('''
+                UPDATE volunteer_requests
+                SET request_status = 'accepted',
+                    verification_code = ?,
+                    responded_at = CURRENT_TIMESTAMP
+                WHERE id = ?;
+            ''', (verification_code, vr_row['id']))
+            req_id = vr_row['id']
+        else:
+            cursor.execute('''
+                INSERT INTO volunteer_requests (
+                    alert_id, volunteer_id, request_status, notification_channel, notification_status,
+                    verification_code, expires_at, notified_at, responded_at
+                ) VALUES (?, ?, 'accepted', 'inbox_poll', 'queued_inbox', ?, datetime('now', '+300 seconds'), CURRENT_TIMESTAMP, CURRENT_TIMESTAMP);
+            ''', (alert_id, volunteer_id, verification_code))
+            req_id = cursor.lastrowid
+
+        if get_assignment_mode() == 'single':
+            cursor.execute('''
+                UPDATE volunteer_requests
+                SET request_status = 'closed_claimed'
+                WHERE alert_id = ? AND volunteer_id != ? AND request_status IN ('pending', 'viewed');
+            ''', (alert_id, volunteer_id))
+
+        cursor.execute("UPDATE alerts SET volunteer_search_status = 'volunteer_accepted' WHERE id = ?;", (alert_id,))
+
+        actor_label = get_volunteer_alert_label(cursor, alert_id, volunteer_id)
+        cursor.execute('INSERT INTO volunteer_view_log (volunteer_id, alert_id) VALUES (?, ?);', (volunteer_id, alert_id))
+        log_event(
+            user_id=alert['user_id'],
+            type='volunteer_responded',
+            actor='volunteer',
+            detail={'volunteer': actor_label, 'status': 'coming', 'request_status': 'accepted'},
+            alert_id=alert_id,
+            cursor=cursor
+        )
+        log_incident_event(cursor, alert_id, 'volunteer_coming', actor_label, f"{actor_label} accepted the assistance request")
+        cursor.execute('COMMIT;')
+    except Exception as ex:
+        try:
+            cursor.execute('ROLLBACK;')
+        except Exception:
+            pass
+        conn.close()
+        app_logger.error(f"[VOLUNTEER RESPOND TRANSACTION ERROR] {ex}")
+        return False, "Failed to record volunteer response", 500
+
+    conn.close()
+
+    try:
+        from routes.push import notify_victim_volunteer_coming
+        notify_victim_volunteer_coming(alert['user_id'], alert_id, alert['mode'])
+    except Exception:
+        pass
+    try:
+        from services.notify import notify
+        frontend_url = os.getenv('FRONTEND_URL', 'https://rohancse2025.github.io/Safeher').rstrip('/')
+        notify(
+            event_type='volunteer_coming',
+            user_id=alert['user_id'],
+            context={
+                'volunteer_name': vol.get('full_name') or 'A verified community volunteer',
+                'lat': alert['lat'],
+                'lng': alert['lng'],
+                'alert_id': alert_id,
+                'track_url': f"{frontend_url}/track.html?t={alert.get('share_token', '')}"
+            },
+            alert_id=alert_id,
+            event_key=f"alert:{alert_id}:volunteer_coming:{volunteer_id}"
+        )
+    except Exception as notif_err:
+        app_logger.warning(f"[NOTIFY VOLUNTEER COMING ERROR] {notif_err}")
+
+    loc_avail = bool(alert.get('location_available', 1))
+    return True, {
+        "alert_id": alert_id,
+        "request_id": req_id,
+        "volunteer_id": volunteer_id,
+        "status": "coming",
+        "request_status": "accepted",
+        "verification_code": verification_code,
+        "exact_location": {
+            "lat": alert['lat'] if loc_avail else None,
+            "lng": alert['lng'] if loc_avail else None,
+            "location_available": loc_avail,
+            "maps_link": f"https://www.google.com/maps?q={alert['lat']},{alert['lng']}" if (loc_avail and alert['lat'] and alert['lng']) else None
+        },
+        "message": "Assistance request accepted."
+    }, 200
+
+
+# ─── Route: POST /api/alerts/<id>/respond ─────────────────────
+@volunteers_bp.route('/api/alerts/<int:alert_id>/respond', methods=['POST'])
+def respond_to_alert(alert_id):
+    """Volunteer responds to an SOS alert (coming/accept or cannot/decline)."""
+    user = _get_strict_jwt_user()
+    if not user:
+        return jsonify({"ok": False, "error": "Authorization required"}), 401
+
+    data = request.get_json(silent=True) or {}
+    ok, payload_or_err, code = _execute_volunteer_response(user, alert_id, data.get('status'))
+    if not ok:
+        return jsonify({"ok": False, "error": payload_or_err}), code
+    return jsonify({"ok": True, "data": payload_or_err}), 200
+
+
+# ─── Route: POST /api/volunteer-requests/<req_id>/respond ───
+@volunteers_bp.route('/api/volunteer-requests/<int:req_id>/respond', methods=['POST'])
+def respond_to_volunteer_request(req_id):
+    """Volunteer accepts or declines a specific volunteer_requests row by request ID."""
+    user = _get_strict_jwt_user()
+    if not user:
+        return jsonify({"ok": False, "error": "Authorization required"}), 401
+
+    conn = get_db()
+    cursor = conn.cursor()
+    cursor.execute('''
+        SELECT vr.alert_id, vr.volunteer_id, v.user_id
+        FROM volunteer_requests vr
+        JOIN volunteers v ON vr.volunteer_id = v.id
+        WHERE vr.id = ?;
+    ''', (req_id,))
+    row = cursor.fetchone()
+    conn.close()
+    if not row:
+        return jsonify({"ok": False, "error": "Assistance request not found"}), 404
+    if row['user_id'] != user['id']:
+        return jsonify({"ok": False, "error": "Unauthorized for this volunteer request"}), 403
+
+    data = request.get_json(silent=True) or {}
+    ok, payload_or_err, code = _execute_volunteer_response(user, row['alert_id'], data.get('status'))
+    if not ok:
+        return jsonify({"ok": False, "error": payload_or_err}), code
+    return jsonify({"ok": True, "data": payload_or_err}), 200
+
+
+# ─── Route: POST /api/volunteer-requests/<req_id>/complete ──
+@volunteers_bp.route('/api/volunteer-requests/<int:req_id>/complete', methods=['POST'])
+def complete_volunteer_request(req_id):
+    """Mark an accepted volunteer assistance request as completed."""
+    user = _get_strict_jwt_user()
+    if not user:
+        return jsonify({"ok": False, "error": "Authorization required"}), 401
+
+    conn = get_db()
+    cursor = conn.cursor()
+    cursor.execute('''
+        SELECT vr.id, vr.alert_id, vr.volunteer_id, vr.request_status, v.user_id
+        FROM volunteer_requests vr
+        JOIN volunteers v ON vr.volunteer_id = v.id
+        WHERE vr.id = ?;
+    ''', (req_id,))
+    row = cursor.fetchone()
+    if not row:
+        conn.close()
+        return jsonify({"ok": False, "error": "Request not found"}), 404
+    if row['user_id'] != user['id']:
+        conn.close()
+        return jsonify({"ok": False, "error": "Unauthorized"}), 403
+    if row['request_status'] != 'accepted':
+        conn.close()
+        return jsonify({"ok": False, "error": f"Only accepted requests can be completed (current: {row['request_status']})"}), 409
+
+    cursor.execute('''
+        UPDATE volunteer_requests
+        SET request_status = 'completed', completed_at = CURRENT_TIMESTAMP
+        WHERE id = ?;
+    ''', (req_id,))
+    actor_label = get_volunteer_alert_label(cursor, row['alert_id'], row['volunteer_id'])
+    log_incident_event(cursor, row['alert_id'], 'volunteer_completed', actor_label, f"{actor_label} marked assistance completed")
+    conn.commit()
+    conn.close()
+
+    return jsonify({"ok": True, "data": {"request_id": req_id, "request_status": "completed"}}), 200
 
 
 # ─── Route: GET /api/alerts/<id>/status ──────────────────────
-
 @volunteers_bp.route('/api/alerts/<int:alert_id>/status', methods=['GET'])
-
 def get_alert_volunteer_status(alert_id):
-
     """
-
-    Get alert status, count of volunteers coming, contact responses, and responders list.
-
-    Responders list (for alert owner):
-
-      - volunteer's first name
-
-      - badge (Provisional or Trusted)
-
-      - number of completed responses
-
-      - selfie URL (authenticated route)
-
-      - the same 4-digit verification code
-
+    Get truthful alert status, volunteer request delivery/view/accept counts from volunteer_requests,
+    contact responses, and accepted responders list.
     """
-
     conn = get_db()
-
     cursor = conn.cursor()
-
-
-
-    # Check alert exists
-
     cursor.execute('SELECT id, status, user_id FROM alerts WHERE id = ?;', (alert_id,))
-
     alert = cursor.fetchone()
-
     if not alert:
-
-        cursor.execute("SELECT id, status, user_id FROM alerts ORDER BY id DESC LIMIT 1;")
-
-        alert = cursor.fetchone()
-
-    if not alert:
-
         conn.close()
-
         return jsonify({
-
             "ok": True,
-
             "data": {
-
                 "alert_id": alert_id,
-
                 "status": "resolved",
-
                 "volunteers_coming": 0,
-
+                "dispatched_to": 0,
+                "volunteer_search_status": "cancelled",
+                "status_message": "Alert not found or already resolved.",
+                "requests_counts": {},
                 "contact_responses": [],
-
                 "responders": []
-
             }
-
         }), 200
 
-
-
     target_alert_id = alert['id']
-
-
-
-    # Fetch responding volunteers with status = 'coming'
+    summary = build_alert_volunteer_summary(cursor, target_alert_id)
 
     cursor.execute('''
         SELECT r.id AS resp_id, r.verification_code, r.time AS responded_at,
@@ -1629,317 +1284,143 @@ def get_alert_volunteer_status(alert_id):
         WHERE r.alert_id = ? AND r.status = 'coming'
         ORDER BY r.id ASC;
     ''', (target_alert_id,))
-
     vol_rows = cursor.fetchall()
 
-
-
     responders = []
-
     for r in vol_rows:
-
         v_id = r['volunteer_id']
-
         full_n = (r['full_name'] or r['user_name'] or 'Volunteer').strip()
-
         first_n = full_n.split()[0] if full_n else "Volunteer"
-
         badge = "Trusted" if r['level'] == 'trusted' else "Provisional"
 
-
-
-        # Count completed past responses for this volunteer
-
         cursor.execute('''
-
             SELECT COUNT(*) AS cnt
-
             FROM responses resp
-
             JOIN alerts a ON resp.alert_id = a.id
-
             WHERE resp.volunteer_id = ? AND resp.status = 'coming' AND a.status != 'active';
-
         ''', (v_id,))
-
         comp_row = cursor.fetchone()
-
         completed_count = comp_row['cnt'] if comp_row else 0
-
-
-
         selfie_url = f"/api/alerts/{target_alert_id}/responder-selfie/{v_id}" if r['selfie_path'] else None
 
-
-
         responders.append({
-
             "volunteer_id": v_id,
-
             "first_name": first_n,
-
             "badge": badge,
-
             "completed_responses": completed_count,
-
             "verification_code": r['verification_code'],
-
             "selfie_url": selfie_url,
-
             "time": r['responded_at']
-
         })
 
-
-
-    volunteers_coming = len(responders)
-
-    # Count approved+available volunteers dispatched near this alert (shown immediately on SOS screen)
-    dispatched_to = volunteers_coming  # at minimum, those who responded
-    try:
-        a_lat_d = alert['lat'] if alert['lat'] is not None else None
-        a_lng_d = alert['lng'] if alert['lng'] is not None else None
-        if a_lat_d is not None and a_lng_d is not None:
-            cursor.execute("SELECT lat, lng FROM volunteers WHERE available = 1 AND status = 'approved' AND lat IS NOT NULL AND lng IS NOT NULL;")
-            vol_rows_d = cursor.fetchall()
-            cnt_d = 0
-            for vr in vol_rows_d:
-                if haversine_km(a_lat_d, a_lng_d, vr['lat'], vr['lng']) <= 50.0:
-                    cnt_d += 1
-            dispatched_to = max(dispatched_to, cnt_d)
-        else:
-            cursor.execute("SELECT COUNT(*) AS cnt FROM volunteers WHERE available = 1 AND status = 'approved';")
-            dr = cursor.fetchone()
-            dispatched_to = max(dispatched_to, dr['cnt'] if dr else 0)
-    except Exception:
-        pass
-
-
-
-    # Fetch contact responses (name, status, time)
-
     cursor.execute('''
-
         SELECT COALESCE(c.name, 'Emergency Contact') AS name, cr.status, cr.created_at AS time
-
         FROM contact_responses cr
-
         LEFT JOIN contacts c ON cr.contact_id = c.id
-
         WHERE cr.alert_id = ?
-
         ORDER BY cr.id DESC;
-
     ''', (target_alert_id,))
-
-    resp_rows = cursor.fetchall()
-
     contact_responses = [
-
-        {
-
-            "name": r['name'] or 'Emergency Contact',
-
-            "status": r['status'],
-
-            "time": r['time']
-
-        }
-
-        for r in resp_rows
-
+        {"name": r['name'] or 'Emergency Contact', "status": r['status'], "time": r['time']}
+        for r in cursor.fetchall()
     ]
-
-
-
     conn.close()
 
-
+    real_requests_created = summary.get('counts', {}).get('requests_created', 0)
 
     return jsonify({
-
         "ok": True,
-
         "data": {
-
             "alert_id": target_alert_id,
-
             "status": alert['status'],
-
-            "volunteers_coming": volunteers_coming,
-
-            "dispatched_to": dispatched_to,
-
+            "volunteers_coming": len(responders),
+            "dispatched_to": real_requests_created,
+            "volunteer_search_status": summary.get('volunteer_search_status'),
+            "status_message": summary.get('status_message'),
+            "assignment_mode": summary.get('assignment_mode'),
+            "search_radius_km": summary.get('search_radius_km'),
+            "requests_counts": summary.get('counts', {}),
             "contact_responses": contact_responses,
-
             "responders": responders
-
         }
-
     }), 200
-
-
-
 
 
 # ─── Route: GET /api/volunteers/count ────────────────────────
-
 @volunteers_bp.route('/api/volunteers/count', methods=['GET'])
-
 def get_available_volunteers_count():
-
     """
-
-    Returns the total number of real volunteers currently marked available and nearby.
-
-    Supports ?lat=...&lng=...&radius_km=5 to calculate REAL distance via Haversine.
-
-    Excludes the requesting user so you don't count yourself.
-
+    Return ONLY genuinely approved, available, unexpired volunteers with fresh GPS coordinates
+    within radius_km, excluding the requesting user.
     """
-
     lat_param = request.args.get('lat')
-
     lng_param = request.args.get('lng')
+    radius_km = request.args.get('radius_km', default=get_search_radius_km(), type=float)
+    max_age_mins = get_location_max_age_minutes()
 
-    radius_km = float(request.args.get('radius_km', 5.0))
-
-
-
-    # Optional token auth check to exclude the current user
-
-    user_id = None
-
-    auth_header = request.headers.get('Authorization')
-
-    if auth_header and auth_header.startswith('Bearer '):
-
-        token = auth_header.split(' ', 1)[1]
-
-        try:
-
-            from routes.auth import decode_token
-
-            payload = decode_token(token)
-
-            if payload and 'user_id' in payload:
-
-                user_id = payload['user_id']
-
-        except Exception:
-
-            pass
-
-
+    auth_user = _get_strict_jwt_user()
+    user_id = auth_user['id'] if auth_user else None
 
     conn = get_db()
-
     cursor = conn.cursor()
 
-
-
     if lat_param is not None and lng_param is not None:
-
         try:
-
             u_lat = float(lat_param)
-
             u_lng = float(lng_param)
-
             if user_id:
-
-                cursor.execute("""
-
+                cursor.execute('''
                     SELECT id, user_id, lat, lng FROM volunteers
-
-                    WHERE available = 1 AND status = 'approved' AND user_id != ? AND lat IS NOT NULL AND lng IS NOT NULL;
-
-                """, (user_id,))
-
+                    WHERE available = 1 AND status = 'approved'
+                      AND (valid_until IS NULL OR datetime(valid_until) > datetime('now'))
+                      AND user_id != ?
+                      AND lat IS NOT NULL AND lng IS NOT NULL
+                      AND COALESCE(location_updated_at, updated_at) >= datetime('now', ?);
+                ''', (user_id, f'-{int(max_age_mins)} minutes'))
             else:
-
-                cursor.execute("""
-
+                cursor.execute('''
                     SELECT id, user_id, lat, lng FROM volunteers
-
-                    WHERE available = 1 AND status = 'approved' AND lat IS NOT NULL AND lng IS NOT NULL;
-
-                """)
-
+                    WHERE available = 1 AND status = 'approved'
+                      AND (valid_until IS NULL OR datetime(valid_until) > datetime('now'))
+                      AND lat IS NOT NULL AND lng IS NOT NULL
+                      AND COALESCE(location_updated_at, updated_at) >= datetime('now', ?);
+                ''', (f'-{int(max_age_mins)} minutes',))
             rows = cursor.fetchall()
-
-            count = 0
-
-            for row in rows:
-
-                v_lat = row['lat']
-
-                v_lng = row['lng']
-
-                dist = haversine_km(u_lat, u_lng, v_lat, v_lng)
-
-                if dist <= radius_km:
-
-                    count += 1
-
+            count = sum(1 for r in rows if haversine_km(u_lat, u_lng, r['lat'], r['lng']) <= radius_km)
             conn.close()
-
             return jsonify({
-
                 "ok": True,
-
                 "data": {
-
                     "available_volunteers": count,
-
                     "nearby": True,
-
                     "radius_km": radius_km
-
                 }
-
             }), 200
-
         except (ValueError, TypeError):
-
             pass
 
-
-
-    # Fallback: total available volunteers excluding self
-
     if user_id:
-
-        cursor.execute("SELECT COUNT(*) AS total FROM volunteers WHERE available = 1 AND status = 'approved' AND user_id != ?;", (user_id,))
-
+        cursor.execute('''
+            SELECT COUNT(*) AS total FROM volunteers
+            WHERE available = 1 AND status = 'approved'
+              AND (valid_until IS NULL OR datetime(valid_until) > datetime('now'))
+              AND user_id != ?;
+        ''', (user_id,))
     else:
-
-        cursor.execute("SELECT COUNT(*) AS total FROM volunteers WHERE available = 1 AND status = 'approved';")
-
-    row = cursor.fetchone()
-
-    count = row['total'] if row else 0
-
+        cursor.execute('''
+            SELECT COUNT(*) AS total FROM volunteers
+            WHERE available = 1 AND status = 'approved'
+              AND (valid_until IS NULL OR datetime(valid_until) > datetime('now'));
+        ''')
+    count = cursor.fetchone()['total']
     conn.close()
-
-
-
     return jsonify({
-
         "ok": True,
-
         "data": {
-
             "available_volunteers": count,
-
             "nearby": False
-
         }
-
     }), 200
-
-
-
 
 
 # ─── Volunteer Training & Questionnaire Bank ─────────────────

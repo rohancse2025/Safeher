@@ -186,6 +186,8 @@ SafeHer.auth = (function() {
 
   // ─── Logout ───────────────────────────────────────────────
   function logout() {
+    if (SafeHer.volunteer && SafeHer.volunteer.stopPolling) SafeHer.volunteer.stopPolling();
+    if (SafeHer.sos && SafeHer.sos.stopVolunteerStatusPolling) SafeHer.sos.stopVolunteerStatusPolling();
     SafeHer.api.clearUser();
     SafeHer.router.go('auth');
   }

@@ -68,7 +68,10 @@ SafeHer.notifications = (function() {
   }
 
   function getBaseUrl() {
-    return (window.SafeHer && SafeHer.api && SafeHer.api.BASE_URL) || 'https://safeher-dwkj.onrender.com';
+    if (window.SafeHer && SafeHer.api && typeof SafeHer.api.BASE_URL === 'string') {
+      return SafeHer.api.BASE_URL;
+    }
+    return '';
   }
 
   function getAuthHeaders() {

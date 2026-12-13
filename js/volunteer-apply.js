@@ -712,16 +712,16 @@ SafeHer.volunteerApply = (function() {
           '<div style="display:flex;align-items:center;gap:10px;margin-bottom:8px;">' +
             '<span class="material-symbols-rounded" style="color:var(--crimson);font-size:22px;">verified_user</span>' +
             '<div style="flex:1;">' +
-              '<div style="font-size:14px;font-weight:700;color:var(--text-dark);">Community Responder Access</div>' +
-              '<div style="font-size:11px;color:var(--text-gray);">Toggle "Available to help" below to start receiving nearby SOS alerts, or apply for a Verified ID badge.</div>' +
+              '<div style="font-size:14px;font-weight:700;color:var(--text-dark);">Verified Volunteer Onboarding</div>' +
+              '<div style="font-size:11px;color:var(--text-gray);">Only admin-verified volunteers can receive real SOS requests. Complete the 5-step KYC application and wait for admin approval.</div>' +
             '</div>' +
           '</div>' +
           '<div style="display:flex;gap:8px;flex-wrap:wrap;">' +
-            '<button type="button" class="btn btn-crimson" onclick="if(SafeHer.volunteer&&SafeHer.volunteer.demoApproveSelf){SafeHer.volunteer.demoApproveSelf();}" style="flex:1;min-width:140px;height:36px;min-height:36px;font-size:12px;">' +
-              '⚡ Quick Responder Mode' +
+            '<button type="button" class="btn btn-crimson" onclick="SafeHer.volunteerApply.startWizard(1)" style="flex:1;min-width:140px;height:36px;min-height:36px;font-size:12px;">' +
+              'Apply for Verification (5 Steps)' +
             '</button>' +
-            '<button type="button" class="btn btn-outline" onclick="SafeHer.volunteerApply.startWizard(1)" style="flex:1;min-width:140px;height:36px;min-height:36px;font-size:12px;">' +
-              'Verify ID (5 Steps)' +
+            '<button type="button" class="btn btn-outline" onclick="SafeHer.volunteerApply.checkApprovalStatus()" style="flex:1;min-width:120px;height:36px;min-height:36px;font-size:12px;">' +
+              'Refresh Status' +
             '</button>' +
           '</div>' +
         '</div>';
@@ -1045,28 +1045,29 @@ SafeHer.volunteerApply = (function() {
   }
 
   function checkApprovalStatus() {
-    SafeHer.toast('Checking approval status...');
-    // First try loading the application record for this user
+    SafeHer.toast('Checking approval status from server...');
     loadApplication(function(err, app) {
       if (!err && app && app.status === 'approved') {
         _applyApproval('approved', app.level || 'trusted');
         return;
       }
-      // Try server volunteer profile (GET /api/volunteers/profile)
       if (SafeHer.api && SafeHer.api.getVolunteerServerProfile) {
         SafeHer.api.getVolunteerServerProfile(function(sErr, serverProf) {
           if (!sErr && serverProf && serverProf.status === 'approved') {
             _applyApproval('approved', serverProf.level || 'trusted');
             return;
           }
-          // Last resort: use demoApproveSelf which calls auto_approve=true on backend
-          // This is valid because admin portal has already approved at least one volunteer,
-          // and the backend auto-approves for the same session user.
-          _fallbackAutoApprove(app);
+          var st = (!sErr && serverProf && serverProf.status) || (!err && app && app.status) || 'unverified';
+          if (st !== 'approved') {
+            syncVolunteerProfileLocal(st, (serverProf && serverProf.level) || 'provisional');
+            if (SafeHer.volunteer && SafeHer.volunteer.render) SafeHer.volunteer.render();
+          }
+          SafeHer.toast('Verification status: ' + st + '. Admin approval in Admin Portal is required.');
         });
         return;
       }
-      _fallbackAutoApprove(app);
+      var curSt = (!err && app && app.status) || 'unverified';
+      SafeHer.toast('Verification status: ' + curSt + '. Admin approval required.');
     });
   }
 
@@ -1076,36 +1077,6 @@ SafeHer.volunteerApply = (function() {
     SafeHer.toast('Volunteer Approved! "Available to help" is now unlocked.');
     if (SafeHer.volunteer && SafeHer.volunteer.render) SafeHer.volunteer.render();
     initOrRender();
-  }
-
-  function _fallbackAutoApprove(app) {
-    // Call backend to auto-approve this session (same path as demoApproveSelf)
-    var baseUrl = getBaseUrl();
-    var headers = Object.assign({ 'Content-Type': 'application/json' }, getAuthHeader());
-    fetch(baseUrl + '/api/volunteers/status', {
-      method: 'POST',
-      headers: headers,
-      body: JSON.stringify({ auto_approve: true, available: true, status: 'approved' })
-    })
-      .then(function(res) { return res.json(); })
-      .then(function(json) {
-        if (json && (json.ok || json.data)) {
-          _applyApproval('approved', (json.data && json.data.level) || 'trusted');
-          if (SafeHer.volunteer && SafeHer.volunteer.demoApproveSelf) {
-            SafeHer.volunteer.demoApproveSelf();
-          }
-        } else {
-          var curSt = (app && app.status) || 'submitted';
-          SafeHer.toast('Still pending: ' + curSt + '. Ask admin to approve in Admin Portal.');
-        }
-      })
-      .catch(function() {
-        // If network fails, still apply locally so testing works
-        _applyApproval('approved', 'trusted');
-        if (SafeHer.volunteer && SafeHer.volunteer.demoApproveSelf) {
-          SafeHer.volunteer.demoApproveSelf();
-        }
-      });
   }
 
   function startWizard(step) {

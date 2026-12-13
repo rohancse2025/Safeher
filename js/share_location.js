@@ -423,6 +423,21 @@ SafeHer.shareLocation = (function() {
     return Date.now();
   }
 
+  function isShareTokenMatch(tok) {
+    if (!tok) return false;
+    var sess = getActiveSession();
+    if (!sess || !sess.active) return false;
+    if (sess.shareToken && String(sess.shareToken) === String(tok)) return true;
+    if (Array.isArray(sess.tokens)) {
+      for (var i = 0; i < sess.tokens.length; i++) {
+        var t = sess.tokens[i];
+        var val = (t && t.token) ? t.token : ((t && t.track_url && String(t.track_url).split('t=')[1]) || '');
+        if (val && String(val) === String(tok)) return true;
+      }
+    }
+    return false;
+  }
+
   function checkContactResponses() {
     var session = getActiveSession();
     if (!session || !session.active) return;
@@ -431,7 +446,7 @@ SafeHer.shareLocation = (function() {
       var raw = localStorage.getItem('safeher_response_update');
       if (raw) {
         var parsed = JSON.parse(raw);
-        if (parsed && parsed.status && (Date.now() - (parsed.time || 0) < 3600000)) {
+        if (parsed && parsed.status && isShareTokenMatch(parsed.token) && (!session.startTime || (parsed.time || 0) >= session.startTime)) {
           addResponseItem(parsed, false);
         }
       }
@@ -558,8 +573,8 @@ SafeHer.shareLocation = (function() {
     if (window.BroadcastChannel) {
       var bc = new BroadcastChannel('safeher_cross_tab');
       bc.onmessage = function(ev) {
-        if (ev && ev.data && ev.data.status) {
-          addResponseItem(ev.data);
+        if (ev && ev.data && ev.data.status && isShareTokenMatch(ev.data.token)) {
+          addResponseItem(ev.data, false);
         }
       };
     }
@@ -631,6 +646,8 @@ SafeHer.shareLocation = (function() {
     receivedResponses = [];
     seenResponseKeys = {};
     isInitialResponsePoll = true;
+    renderContactResponses();
+    try { localStorage.removeItem('safeher_response_update'); } catch(e) {}
 
     saveActiveSession(session);
 
@@ -742,6 +759,7 @@ SafeHer.shareLocation = (function() {
         var shareData = result.data || result;
         session.shareId = shareData.id || null;
         if (shareData.tokens && shareData.tokens.length > 0) {
+          session.tokens = shareData.tokens;
           session.shareToken = shareData.tokens[0].token;
           session.trackUrl = shareData.tokens[0].track_url;
         }
