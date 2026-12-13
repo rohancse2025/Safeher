@@ -15,7 +15,6 @@
   <link href="https://fonts.googleapis.com/css2?family=Poppins:wght@400;500;600;700&display=swap" rel="stylesheet" />
   <link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Rounded:opsz,wght,FILL,GRAD@24,400,0,0" rel="stylesheet" />
   <link rel="manifest" href="./manifest.json" />
-  <link rel="manifest" href="./manifest.webmanifest" />
   <link rel="stylesheet" href="./css/style.css?v=94" />
   <!-- Leaflet CSS -->
   <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
@@ -43,7 +42,7 @@
     if ('caches' in window) {
       caches.keys().then(function(keys) {
         keys.forEach(function(k) {
-          if (k.indexOf('safeher-') === 0 && k !== 'safeher-v106') caches.delete(k);
+          if (k.indexOf('safeher-') === 0 && k !== 'safeher-v107') caches.delete(k);
         });
       });
     }
