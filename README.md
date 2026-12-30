@@ -22,7 +22,7 @@ A mobile-first women's safety Progressive Web App (PWA) built for emergency aler
 
 1. Install backend dependencies:
    ```bash
-   pip install -r backend/requirements.txt
+   pip install -r requirements.txt
    ```
 
 2. Configure environment variables:
