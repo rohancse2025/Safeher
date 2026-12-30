@@ -8,7 +8,7 @@
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Poppins:wght@400;500;600;700&display=swap" rel="stylesheet" />
   <link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Rounded:opsz,wght,FILL,GRAD@24,400,0,0" rel="stylesheet" />
-  <link rel="stylesheet" href="./css/style.css?v=93" />
+  <link rel="stylesheet" href="../css/style.css?v=93" />
   <style>
     body {
       background: var(--pink-light, #FFF0F5);
@@ -107,13 +107,13 @@
     </div>
 
     <div style="margin-top: 18px; font-size: 11px;">
-      <a href="./index.html?reset=1" style="color: #6B7280; text-decoration: underline;">Reset App & Clear Cache</a>
+      <a href="../index.html?reset=1" style="color: #6B7280; text-decoration: underline;">Reset App & Clear Cache</a>
     </div>
   </div>
 
   <script>
     function openApp() {
-      window.location.href = './index.html';
+      window.location.href = '../index.html';
     }
 
     function retryConnection() {
@@ -121,10 +121,10 @@
       if (btn) btn.innerHTML = '<span class="material-symbols-rounded">sync</span>Connecting...';
 
       // Attempt to load fresh index.html directly
-      fetch('./index.html?t=' + Date.now(), { cache: 'no-store' })
+      fetch('../index.html?t=' + Date.now(), { cache: 'no-store' })
         .then(function(res) {
           if (res.ok) {
-            window.location.href = './index.html';
+            window.location.href = '../index.html';
           } else {
             fallbackReload();
           }
@@ -142,19 +142,19 @@
         });
       }
       setTimeout(function() {
-        window.location.href = './index.html';
+        window.location.href = '../index.html';
       }, 500);
     }
 
     // Auto-redirect as soon as network is detected
     window.addEventListener('online', function() {
-      window.location.href = './index.html';
+      window.location.href = '../index.html';
     });
 
     // Check online status every 3 seconds
     setInterval(function() {
       if (navigator.onLine) {
-        window.location.href = './index.html';
+        window.location.href = '../index.html';
       }
     }, 3000);
   </script>

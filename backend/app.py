@@ -92,7 +92,7 @@ def create_app():
         start_scheduler()
         start_escort_monitor()
 
-    # Serve frontend files when accessing backend port directly (e.g. /admin.html)
+    # Serve frontend files when accessing backend port directly (e.g. /pages/admin.html)
     frontend_dir = os.path.abspath(os.path.join(basedir, '..'))
 
     @app.route('/')

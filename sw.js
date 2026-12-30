@@ -1,14 +1,13 @@
 // sw.js - SafeHer Service Worker with offline caching for GitHub Pages
-var CACHE_NAME = 'safeher-v107';
+var CACHE_NAME = 'safeher-v108';
 
 var ASSETS = [
   './',
   './index.html',
-  './offline.html',
+  './pages/offline.html',
   './track.html',
-  './admin.html',
-  './privacy.html',
-  './404.html',
+  './pages/admin.html',
+  './pages/privacy.html',
   './manifest.json',
   './css/style.css',
   './js/config.js',
@@ -115,7 +114,7 @@ self.addEventListener('fetch', function(event) {
                 if (idxMatch) return resolve(idxMatch);
                 return caches.match('./', { ignoreSearch: true }).then(function(rootMatch) {
                   if (rootMatch) return resolve(rootMatch);
-                  return caches.match('./offline.html', { ignoreSearch: true }).then(function(offMatch) {
+                  return caches.match('./pages/offline.html', { ignoreSearch: true }).then(function(offMatch) {
                     if (offMatch) return resolve(offMatch);
                     reject(new Error('Offline fallback failed'));
                   });
@@ -148,7 +147,7 @@ self.addEventListener('fetch', function(event) {
                 if (indexMatch) return resolve(indexMatch);
                 return caches.match('./', { ignoreSearch: true }).then(function(rootMatch) {
                   if (rootMatch) return resolve(rootMatch);
-                  return caches.match('./offline.html', { ignoreSearch: true }).then(function(offMatch) {
+                  return caches.match('./pages/offline.html', { ignoreSearch: true }).then(function(offMatch) {
                     if (offMatch) return resolve(offMatch);
                     reject(err);
                   });
@@ -198,7 +197,7 @@ self.addEventListener('fetch', function(event) {
         return networkResponse;
       }).catch(function() {
         if (event.request.destination === 'document') {
-          return caches.match('./offline.html', { ignoreSearch: true });
+          return caches.match('./pages/offline.html', { ignoreSearch: true });
         }
       });
     })

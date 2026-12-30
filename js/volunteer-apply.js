@@ -624,7 +624,7 @@ SafeHer.volunteerApply = (function() {
           '<h4 style="color:#1565C0; margin:0 0 6px; font-size:15px; font-weight:700;">Application Submitted — Pending Admin Approval</h4>' +
           '<p style="color:#0D47A1; margin:0 0 12px; font-size:13px; line-height:1.4;">Your volunteer application is awaiting administrative review. Once approved, the "Available to help" toggle will unlock immediately.</p>' +
           '<div style="display:flex; gap:8px; flex-wrap:wrap;">' +
-            '<a href="admin.html" target="_blank" class="btn btn-crimson" style="display:inline-flex; align-items:center; gap:6px; font-size:12px; font-weight:700; text-decoration:none; padding:8px 14px; border-radius:6px;">' +
+            '<a href="./pages/admin.html" target="_blank" class="btn btn-crimson" style="display:inline-flex; align-items:center; gap:6px; font-size:12px; font-weight:700; text-decoration:none; padding:8px 14px; border-radius:6px;">' +
               '<span class="material-symbols-rounded" style="font-size:16px;">admin_panel_settings</span>Open Admin Portal to Approve →' +
             '</a>' +
             '<button type="button" class="btn btn-outline" onclick="SafeHer.volunteerApply.checkApprovalStatus()" style="font-size:12px; padding:8px 14px;">' +
@@ -1028,7 +1028,7 @@ SafeHer.volunteerApply = (function() {
       SafeHer.api.setVolunteerProfile(prof);
     }
     renderStep(1);
-    SafeHer.toast('Demo application submitted! Open admin.html to approve.');
+    SafeHer.toast('Demo application submitted! Open the Admin Portal to approve.');
   }
 
   function syncVolunteerProfileLocal(st, lvl) {

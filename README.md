@@ -7,7 +7,7 @@ A mobile-first women's safety Progressive Web App (PWA) built for emergency aler
 - **SOS Alerts:** 1-tap Normal SOS (5s countdown), 3-tap Silent SOS (black stealth screen), and 5-tap Emergency SOS (loud siren + vibration).
 - **Duress PIN:** Separate secondary PIN that hides the active SOS screen locally while keeping backend alerts and volunteer requests running.
 - **Live Tracking (`track.html`):** Shareable tracking link for emergency contacts with live map updates, incident timeline, ambient audio uplink, and 1-tap status responses.
-- **Volunteer Network:** 5-step KYC verification flow, admin approval portal (`admin.html`), nearby availability matching, masked location before acceptance, and a 4-digit arrival verification code.
+- **Volunteer Network:** 5-step KYC verification flow, admin approval portal (`pages/admin.html`), nearby availability matching, masked location before acceptance, and a 4-digit arrival verification code.
 - **Travel & Prevention Tools:** Explainable Safe Route comparison (OSRM + OpenStreetMap places + community safety reports), Escort Mode route monitoring, Safe Timer, Ride Safety, Nearby Places, Fake Call, and Help & Rights / FIR complaint helper.
 - **Evidence Recorder:** Browser audio recording and encrypted chunk backup using Web Crypto and IndexedDB.
 
@@ -35,7 +35,7 @@ A mobile-first women's safety Progressive Web App (PWA) built for emergency aler
 
 4. Open in browser:
    - App: `http://localhost:5000`
-   - Admin review portal: `http://localhost:5000/admin.html`
+   - Admin review portal: `http://localhost:5000/pages/admin.html`
 
 ## Running Tests
 
@@ -47,7 +47,7 @@ python -m unittest backend/tests/test_sos_volunteer_integration.py backend/tests
 
 - `index.html` - Main SPA screens and UI
 - `track.html` - Public contact live tracking view
-- `admin.html` - Volunteer KYC review and report moderation console
+- `pages/` - Secondary pages (`admin.html`, `privacy.html`, `offline.html`)
 - `js/` - Frontend modules (`sos.js`, `api.js`, `volunteer.js`, `safe_routes.js`, `escort.js`, etc.)
 - `css/style.css` - Mobile-first styling
 - `backend/` - Flask API server, SQLite database layer (`db.py`), `routes/`, `services/`, and `tests/`

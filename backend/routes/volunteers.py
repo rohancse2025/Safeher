@@ -3259,7 +3259,7 @@ def demo_fill_volunteer_application():
     1-Tap Demo Volunteer Application:
     Prefills all 5 steps with realistic data (Sunita Sharma),
     marks training passed with 100%, and sets status to 'submitted'
-    so an administrator can approve it via admin.html.
+    so an administrator can approve it via pages/admin.html.
     """
     user = getattr(g, 'current_user', None) or get_user_from_request()
     if not user:
@@ -3306,6 +3306,6 @@ def demo_fill_volunteer_application():
             "status": "submitted",
             "training_passed": True,
             "training_score": 100.0,
-            "message": "Demo volunteer application submitted! Please approve in admin.html."
+            "message": "Demo volunteer application submitted! Please approve in pages/admin.html."
         }
     }), 200

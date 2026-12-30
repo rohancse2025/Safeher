@@ -42,7 +42,7 @@
     if ('caches' in window) {
       caches.keys().then(function(keys) {
         keys.forEach(function(k) {
-          if (k.indexOf('safeher-') === 0 && k !== 'safeher-v107') caches.delete(k);
+          if (k.indexOf('safeher-') === 0 && k !== 'safeher-v108') caches.delete(k);
         });
       });
     }
@@ -205,7 +205,7 @@
         <div class="form-group">
           <label style="display:flex;align-items:flex-start;gap:8px;font-size:13px;color:var(--text-dark);cursor:pointer;">
             <input type="checkbox" id="reg-privacy" style="margin-top:2px;accent-color:var(--crimson);" required />
-            <span>I agree to the <a href="./privacy.html" target="_blank" rel="noopener noreferrer" style="color:var(--crimson);font-weight:600;text-decoration:underline;">Privacy Policy</a></span>
+            <span>I agree to the <a href="./pages/privacy.html" target="_blank" rel="noopener noreferrer" style="color:var(--crimson);font-weight:600;text-decoration:underline;">Privacy Policy</a></span>
           </label>
           <span class="form-error" id="err-privacy"></span>
         </div>
@@ -2484,7 +2484,7 @@
               <strong>Verification Required Before Going Available</strong>
               <p style="margin: 2px 0 6px;">Registered ≠ Verified. Only volunteers reviewed and approved in the Admin Portal can go available to receive real SOS emergency requests.</p>
               <div style="display: flex; gap: 6px; flex-wrap: wrap;">
-                <a href="admin.html" target="_blank" class="btn btn-outline" style="padding: 4px 10px; font-size: 11px; height: 28px; min-height: 28px; text-decoration: none; display: inline-flex; align-items: center; gap: 4px; border-color: var(--crimson); color: var(--crimson);">
+                <a href="./pages/admin.html" target="_blank" class="btn btn-outline" style="padding: 4px 10px; font-size: 11px; height: 28px; min-height: 28px; text-decoration: none; display: inline-flex; align-items: center; gap: 4px; border-color: var(--crimson); color: var(--crimson);">
                   Open Admin Review Portal
                 </a>
               </div>
@@ -3136,7 +3136,7 @@
       <!-- Administration (Volunteer Approvals & System Stats) -->
       <div class="settings-section">
         <p class="settings-section-title">Administration</p>
-        <div class="settings-tile" onclick="window.open('./admin.html', '_blank')">
+        <div class="settings-tile" onclick="window.open('./pages/admin.html', '_blank')">
           <div class="settings-tile-left">
             <span class="material-symbols-rounded settings-tile-icon">admin_panel_settings</span>
             <div>
