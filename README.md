@@ -48,6 +48,7 @@ python -m unittest backend/tests/test_sos_volunteer_integration.py backend/tests
 - `index.html` - Main SPA screens and UI
 - `track.html` - Public contact live tracking view
 - `pages/` - Secondary pages (`admin.html`, `privacy.html`, `offline.html`)
+- `docs/` - Project report (`SafeHerFinalreport.pdf`) and presentation slides (`SafeHer slides.pptx`)
 - `js/` - Frontend modules (`sos.js`, `api.js`, `volunteer.js`, `safe_routes.js`, `escort.js`, etc.)
 - `css/style.css` - Mobile-first styling
 - `backend/` - Flask API server, SQLite database layer (`db.py`), `routes/`, `services/`, and `tests/`
