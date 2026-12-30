@@ -37,6 +37,12 @@ A mobile-first women's safety Progressive Web App (PWA) built for emergency aler
    - App: `http://localhost:5000`
    - Admin review portal: `http://localhost:5000/admin.html`
 
+## Running Tests
+
+```bash
+python -m unittest backend/tests/test_sos_volunteer_integration.py backend/tests/test_safe_routes_reports.py backend/tests/test_volunteer_matching.py backend/tests/test_volunteer_review.py backend/tests/test_volunteer_application.py -v
+```
+
 ## Project Layout
 
 - `index.html` - Main SPA screens and UI
@@ -44,4 +50,4 @@ A mobile-first women's safety Progressive Web App (PWA) built for emergency aler
 - `admin.html` - Volunteer KYC review and report moderation console
 - `js/` - Frontend modules (`sos.js`, `api.js`, `volunteer.js`, `safe_routes.js`, `escort.js`, etc.)
 - `css/style.css` - Mobile-first styling
-- `backend/` - Flask API routes, database schema, notification services, and tests
+- `backend/` - Flask API server, SQLite database layer (`db.py`), `routes/`, `services/`, and `tests/`

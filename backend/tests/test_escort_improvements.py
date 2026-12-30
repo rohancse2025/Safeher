@@ -11,7 +11,7 @@ import jwt
 import datetime
 from unittest.mock import patch, MagicMock
 
-sys.path.insert(0, os.path.abspath(os.path.dirname(__file__)))
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from app import app
 from db import get_db, init_db

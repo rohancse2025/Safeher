@@ -7,7 +7,7 @@ import json
 import sqlite3
 import datetime
 
-sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from app import app
 from db import get_db, init_db
@@ -234,7 +234,7 @@ class TestVolunteerApplication(unittest.TestCase):
         conn = get_db()
         c = conn.cursor()
         test_img_path = "private_uploads/test_id_scheduler.jpg"
-        abs_img_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), test_img_path)
+        abs_img_path = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), test_img_path)
         with open(abs_img_path, 'wb') as f:
             f.write(b'\xff\xd8\xff\xe0\x00\x10test')
 

@@ -5,7 +5,7 @@ import sys
 import tempfile
 import unittest
 
-sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 # Use an isolated temporary SQLite database for test purity
 _tmp_db = tempfile.NamedTemporaryFile(prefix='safeher_sr_test_', suffix='.db', delete=False)

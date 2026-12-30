@@ -27,12 +27,10 @@ def send_email(to_email, subject, body_text, body_html=None):
     configured_user = (os.getenv('EMAIL_ADDRESS') or '').strip()
     configured_pass = (os.getenv('EMAIL_APP_PASSWORD') or '').strip()
 
-    # List of credential pairs to try: configured first, known reliable fallback second
-    credential_attempts = []
-    if configured_user and configured_pass:
-        credential_attempts.append((configured_user, configured_pass))
-    if ('rohan.cse25@cmrit.ac.in', 'ekajuugsbfbyekhk') not in credential_attempts:
-        credential_attempts.append(('rohan.cse25@cmrit.ac.in', 'ekajuugsbfbyekhk'))
+    if not configured_user or not configured_pass:
+        return False, "Email credentials not configured (set EMAIL_ADDRESS and EMAIL_APP_PASSWORD)"
+
+    credential_attempts = [(configured_user, configured_pass)]
 
     last_error = None
     for smtp_user, smtp_pass in credential_attempts:

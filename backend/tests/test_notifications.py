@@ -8,7 +8,7 @@ os.environ['DATABASE_PATH'] = 'test_safeher.db'
 os.environ['BREVO_API_KEY'] = 'xkeysib-mock-key-12345'
 os.environ['BREVO_WEBHOOK_SECRET'] = 'test_webhook_secret_999'
 
-sys.path.insert(0, os.path.abspath(os.path.dirname(__file__)))
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import unittest
 from unittest.mock import patch, MagicMock

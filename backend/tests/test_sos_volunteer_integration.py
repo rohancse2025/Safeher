@@ -7,7 +7,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 # Isolated temporary SQLite DB before importing app/db (when running standalone or first in suite)
 _tmp_db = tempfile.NamedTemporaryFile(prefix='safeher_vol_int_', suffix='.db', delete=False)

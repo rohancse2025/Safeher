@@ -220,8 +220,11 @@ def run_tests():
     print("[PASS] DELETE Session with Correct PIN Successfully Removes DB records and on-disk files")
 
     # 14. Scheduler 30-Day Expiration Test
+    backend_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    if backend_dir not in sys.path:
+        sys.path.insert(0, backend_dir)
     from scheduler import cleanup_old_evidence_sessions
-    db_path = os.path.join(os.path.dirname(__file__), "safeher.db")
+    db_path = os.path.join(backend_dir, "safeher.db")
     conn = sqlite3.connect(db_path)
     cur = conn.cursor()
 
@@ -230,7 +233,7 @@ def run_tests():
     cur.execute("INSERT INTO evidence_sessions (id, user_id, alert_id, kind, started_at) VALUES (?, ?, ?, ?, ?);",
                 (old_sess_id, user_a_id, "alert_old", "audio", old_date))
 
-    old_evidence_dir = os.path.abspath(os.path.join(os.path.dirname(__file__), "evidence", user_a_id, old_sess_id))
+    old_evidence_dir = os.path.abspath(os.path.join(backend_dir, "evidence", user_a_id, old_sess_id))
     os.makedirs(old_evidence_dir, exist_ok=True)
     old_file_path = os.path.join(old_evidence_dir, "chunk_0.bin")
     with open(old_file_path, "wb") as f:

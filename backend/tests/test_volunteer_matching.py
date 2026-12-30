@@ -5,7 +5,7 @@ import json
 import unittest
 import datetime
 
-sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from app import app
 from db import get_db, init_db
@@ -216,7 +216,7 @@ class TestVolunteerMatching(unittest.TestCase):
         conn = get_db()
         c = conn.cursor()
         dummy_selfie_rel = "private_uploads/selfie_dummy_test.png"
-        dummy_selfie_abs = os.path.abspath(os.path.join(os.path.dirname(__file__), dummy_selfie_rel))
+        dummy_selfie_abs = os.path.abspath(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), dummy_selfie_rel))
         os.makedirs(os.path.dirname(dummy_selfie_abs), exist_ok=True)
         with open(dummy_selfie_abs, 'wb') as f:
             f.write(b'\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01\x08\x06\x00\x00\x00\x1f\x15c4\x00\x00\x00\nIDATx\x9cc\x00\x01\x00\x00\x05\x00\x01\r\n-\xb4\x00\x00\x00\x00IEND\xaeB`\x82')
